@@ -107,6 +107,9 @@ def gemini_upload_wf():
                     ("X-Goog-Upload-Header-Content-Length", "={{ $json.size_bytes || '' }}")],
            full_response=True)
     w.code("Attach Upload URL", "gemini_upload/attach_upload_url.js")
+    w.if_true("File On Server?", "={{ String($json.url || '').startsWith('/') }}")
+    w.add("Read Media File", "n8n-nodes-base.readWriteFile", 1,
+          {"operation": "read", "fileSelector": "={{ $json.url }}", "options": {"dataPropertyName": "data"}}, onError="continueRegularOutput")
     w.http("Download Media", "GET", "={{ $json.url }}", timeout=1800000, response_format="file", output_property="data")
     w.code("Merge Binary", "gemini_upload/merge_binary.js")
     w.http("Upload Bytes", "POST", "={{ $json.upload_url }}", cred="gemini", body_kind="binary", binary_field="data",
@@ -117,7 +120,11 @@ def gemini_upload_wf():
     w.code("Evaluate", "gemini_upload/eval_files.js")
     w.if_true("All Processed?", "={{ $json._all_done }}")
     w.code("Result", "gemini_upload/result.js")
-    w.chain("Start", "Prepare Upload", "Start Upload Session", "Attach Upload URL", "Download Media", "Merge Binary",
+    w.chain("Start", "Prepare Upload", "Start Upload Session", "Attach Upload URL", "File On Server?")
+    w.connect("File On Server?", "Read Media File", out=0)
+    w.connect("File On Server?", "Download Media", out=1)
+    w.connect("Read Media File", "Merge Binary")
+    w.chain("Download Media", "Merge Binary",
             "Upload Bytes", "Track Files", "Wait For Processing", "Get File State", "Evaluate", "All Processed?")
     w.connect("All Processed?", "Result", out=0)
     w.connect("All Processed?", "Wait For Processing", out=1)

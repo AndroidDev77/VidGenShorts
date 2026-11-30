@@ -7,11 +7,11 @@ const edits = $('Build Edits').all().map(x => x.json);
 $input.all().forEach((it, i) => {
   const r = it.json || {};
   let meta = null;
-  for (const n of ['Cloud Results', 'Local Results']) { try { meta = $(n).itemMatching(i).json; break; } catch (e) { /* other branch */ } }
+  for (const n of ['Local Stored Results', 'Cloud Results', 'Local Results']) { try { meta = $(n).itemMatching(i).json; break; } catch (e) { /* other branch */ } }
   meta = meta || {};
   const short = job.shorts.find(s => s.short_id === meta.short_id);
   if (!short) return;
-  const err = meta.error || (meta.state && meta.state !== 'done' ? meta.error || 'render failed' : null) || errorOf(r) || (!r.secure_url ? 'storing the render failed' : null);
+  const err = meta.error || (meta.state && meta.state !== 'done' ? meta.error || 'render failed' : null) || (meta.local_path ? null : (errorOf(r) || (!r.secure_url ? 'storing the render failed' : null)));
   const ed = edits.find(e => e.short_id === short.short_id) || {};
   const mins = (ed.duration || short.duration_sec || 0) / 60;
   if (executor === 'shotstack') addCost(job, { stage: 'render', provider: 'shotstack', item: meta.tag, short_id: short.short_id, qty: round(mins, 3), unit: 'minute', unit_usd: p.shotstack_per_minute });
@@ -20,6 +20,18 @@ $input.all().forEach((it, i) => {
     short.status = 'render_failed';
     short.errors = (short.errors || []).concat(`render ${meta.tag}: ${err}`);
     addEvent(job, 'render', `${short.short_id}: ${err}`, 'error');
+    return;
+  }
+  short.status = 'rendered';
+  if (meta.local_path) {
+    // Kept on this server; the Review Portal's media webhook serves it to people with the review link.
+    short.assets = {
+      ...(short.assets || {}),
+      final_path: meta.local_path, poster_path: meta.poster_path || null, captions_path: meta.captions_path || null,
+      final_url: mediaLink(job, short, 'video'), download_url: mediaLink(job, short, 'download'), poster_url: mediaLink(job, short, 'poster'),
+      render_tag: meta.tag, captions_url: null,
+    };
+    addEvent(job, 'render', `${short.short_id}: rendered ${round(ed.duration || 0, 1)}s on the server`);
     return;
   }
   const url = r.secure_url;

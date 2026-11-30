@@ -5,7 +5,7 @@
 // Input payload (event "short_approved"):
 // {
 //   production_id, short: { short_id, title, description, hashtags, duration_sec,
-//     final_url, download_url, poster_url, captions_url,
+//     final_url, final_path (file on this server with local storage), download_url, poster_url, captions_url,
 //     script: { segments[] }, timeline: <EDL: video[], source_audio[], narration[], captions[]>, storyline },
 //   source: { title, url, media_url }, workflows: { store, ... }, youtube: {...}
 // }

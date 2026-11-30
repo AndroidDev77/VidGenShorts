@@ -28,7 +28,7 @@ Form / Webhook / Manual / Called-by-workflow
  6 AI Director        tool-calling loop picks exact source shots and timestamps, crop/pan, audio
                       intent per segment → validated edit plan (deterministic fallback)
  7 Edit Compiler and  plan → EDL (timeline JSON) → FFmpeg command + ASS captions → render
-   Renderer           (local FFmpeg by default, or Rendi / Shotstack) → Cloudinary
+   Renderer           (local FFmpeg by default, or Rendi / Shotstack); files stay on the server
  8 Quality Reviewer   Gemini watches each render, scores it, and returns targeted fixes
         │                (replace_footage, rewrite_line, adjust_crop, adjust_audio, fix_caption)
         ├── fixes? → back to 5 (only the affected segments are redone), up to qc.max_iterations
@@ -85,6 +85,12 @@ and errors go back to the model. After `max_turns` a deterministic `autoPlan` bu
 
 **Narration drives the timeline.** Scripts are sized with `voice.words_per_second`, then the real TTS
 durations and word timings set segment lengths, shot fitting and karaoke captions.
+
+**Media stays on the server.** By default every file (source, narration, captions, renders,
+posters) is kept in one folder per production on the n8n machine. FFmpeg reads and writes there, the
+Gemini upload reads from there, and the Review Portal streams previews and downloads to holders of the
+review token. Cloudinary is an optional switch for setups that need public URLs (Rendi, Shotstack,
+AssemblyAI).
 
 **Targeted corrections.** QC fixes mark only the affected segments (`voice_status` /
 `direction_status`), so a second pass re-voices or re-directs just those parts.

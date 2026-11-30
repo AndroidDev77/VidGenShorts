@@ -7,6 +7,14 @@ function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 function shq(v) { return `'${String(v).replace(/'/g, `'\\''`)}'`; }
 // Safe path segment (production IDs and tags can come from webhook input).
 function safeSeg(v) { return String(v || 'x').replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^\.+/, '_').slice(0, 80); }
+// Media storage: 'local' keeps every file on the n8n server's disk (default); 'cloudinary' is optional.
+function storageLocal(cfg) { return ((cfg && cfg.storage) || {}).mode !== 'cloudinary'; }
+function prodDir(job) { return `${String(((job.config.storage || {}).local_dir) || '/data/vidgen').replace(/\/+$/, '')}/${safeSeg(job.production_id)}`; }
+// Link served by the Review Portal's media webhook (k = video | download | poster).
+function mediaLink(job, short, k) {
+  const base = String(job.config.public_base_url || '').replace(/\/$/, '');
+  return `${base}/webhook/vidgen-media?p=${encodeURIComponent(job.production_id)}&t=${job.review_token}&s=${encodeURIComponent(short.short_id)}&k=${k}&v=${short.render_attempts || 0}`;
+}
 
 function addEvent(job, stage, msg, level = 'info') {
   job.events = job.events || [];

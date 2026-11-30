@@ -1,6 +1,6 @@
 //@include common
 const job = clone($('Prepare Upload').first().json);
-delete job._upload;
+job._upload = undefined;
 const r = $input.first().json || {};
 const err = errorOf(r) || (!r.secure_url ? 'Cloudinary returned no URL' : null);
 if (err) {

@@ -7,6 +7,12 @@ const action = r.action || 'new';
 if (action !== 'new') {
   return [{ json: { _store: { op: 'load', production_id: r.production_id }, _action: action, _req: r } }];
 }
+if (storageLocal(cfg) && ((cfg.render || {}).executor || 'local') !== 'local') {
+  throw new Error(`Config: storage.mode 'local' keeps files on this server, so render.executor must be 'local' (it is '${cfg.render.executor}'). Use storage.mode 'cloudinary' with Rendi or Shotstack.`);
+}
+if (storageLocal(cfg) && ['assemblyai', 'elevenlabs'].includes((cfg.transcription || {}).provider)) {
+  throw new Error(`Config: transcription.provider '${cfg.transcription.provider}' needs a public file URL; use 'gemini' with storage.mode 'local', or switch storage.mode to 'cloudinary'.`);
+}
 const sh = cfg.shorts;
 const n = v => (v === undefined || v === null || v === '' || isNaN(+v) ? undefined : +v);
 const i = r.input || {};

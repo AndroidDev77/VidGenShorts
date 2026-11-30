@@ -107,6 +107,28 @@ def review_wf():
         "respondWith": "text", "responseBody": "={{ $json.html }}",
         "options": {"responseCode": "={{ $json.status }}", "responseHeaders": html_headers}})
     w.chain("Review Page", "Load Config For Page", "Read Review Request", "Load Production For Page", "Render Review Page", "Respond With Page")
+    # Media (local storage): previews, posters and downloads served from the server's disk
+    w.add("Media Request", "n8n-nodes-base.webhook", 2, {"httpMethod": "GET", "path": "vidgen-media", "responseMode": "responseNode", "options": {}},
+          webhookId=_id("review", "media"))
+    w.execute("Load Config For Media", CFG)
+    w.code("Read Media Request", "review/media_request.js")
+    w.execute("Load Production For Media", "={{ $('Load Config For Media').first().json.workflows.store }}")
+    w.code("Resolve Media", "review/resolve_media.js")
+    w.if_true("Media Found?", "={{ $json.ok }}")
+    w.add("Read Media", "n8n-nodes-base.readWriteFile", 1,
+          {"operation": "read", "fileSelector": "={{ $json.path }}", "options": {"dataPropertyName": "data"}})
+    w.add("Respond With Media", "n8n-nodes-base.respondToWebhook", 1.1, {
+        "respondWith": "binary", "responseDataSource": "set", "inputFieldName": "data",
+        "options": {"responseHeaders": {"entries": [
+            {"name": "Content-Type", "value": "={{ $('Resolve Media').item.json.mime }}"},
+            {"name": "Content-Disposition", "value": "={{ $('Resolve Media').item.json.disposition }}"},
+            {"name": "Cache-Control", "value": "private, max-age=3600"}]}}})
+    w.add("Respond Media Not Found", "n8n-nodes-base.respondToWebhook", 1.1, {
+        "respondWith": "text", "responseBody": "Not found", "options": {"responseCode": 404}})
+    w.chain("Media Request", "Load Config For Media", "Read Media Request", "Load Production For Media", "Resolve Media", "Media Found?")
+    w.connect("Media Found?", "Read Media", out=0)
+    w.connect("Media Found?", "Respond Media Not Found", out=1)
+    w.connect("Read Media", "Respond With Media")
     # Actions
     w.add("Review Action", "n8n-nodes-base.webhook", 2, {"httpMethod": "GET", "path": "vidgen-review-action", "responseMode": "responseNode", "options": {}},
           webhookId=_id("review", "action"))
@@ -139,7 +161,7 @@ def review_wf():
     w.connect("Target Type", "Run Downstream Workflow", out=0)
     w.connect("Target Type", "Call Downstream Webhook", out=1)
     w.connect("Regeneration Request", "Run Orchestrator")
-    w.note("About", "## 9 Review Portal\n`GET /webhook/vidgen-review?p=<production>&t=<token>` shows every Short: preview, source timestamps, engagement and QC scores, title/description, cost, MP4 download, and Approve / Reject / Regenerate.\n\nApprove runs the enabled `downstream` targets from Config (YouTube publishing, animation, stylization, editing). Regenerate re-runs the orchestrator for that Short with your notes.\n\nSet both **Load Config** nodes to the Config workflow.", height=330)
+    w.note("About", "## 9 Review Portal\n`GET /webhook/vidgen-review?p=<production>&t=<token>` shows every Short: preview, source timestamps, engagement and QC scores, title/description, cost, MP4 download, and Approve / Reject / Regenerate.\n\nApprove runs the enabled `downstream` targets from Config (YouTube publishing, animation, stylization, editing). Regenerate re-runs the orchestrator for that Short with your notes.\n\n`GET /webhook/vidgen-media` streams previews, posters and downloads from the server (local storage), only for holders of the review token.\n\nSet every **Load Config** node to the Config workflow.", height=330)
     return w
 
 

@@ -35,7 +35,7 @@ const items = [];
     short_id: short.short_id, tag, executor, duration: edl.duration,
     ass_data_uri: ass ? 'data:text/plain;base64,' + Buffer.from(ass, 'utf8').toString('base64') : null,
     ffmpeg: ff, shotstack: ss,
-    folder: `${cfg.cloudinary.folder}/${job.production_id}`,
+    folder: `${(cfg.cloudinary || {}).folder}/${job.production_id}`,
   });
 });
 const executorIndex = { rendi: 0, local: 1, shotstack: 2 }[executor] ?? 0;

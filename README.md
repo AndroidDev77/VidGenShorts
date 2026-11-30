@@ -16,8 +16,9 @@ Give it a URL or a file. It:
 8. sends a review link. Only approved Shorts go on to optional publishing or animation workflows.
 
 No custom backend: n8n orchestrates everything. By default it needs only a Gemini key, an ElevenLabs
-key, a Cloudinary account and a self-hosted n8n with FFmpeg; Gemini also writes the transcript.
-AssemblyAI, Rendi (hosted FFmpeg) and Shotstack are optional.
+key and a self-hosted n8n with FFmpeg. Gemini also writes the transcript, and every file stays on the
+n8n server's disk; the review page streams them through n8n. Cloudinary, AssemblyAI, Rendi (hosted
+FFmpeg) and Shotstack are optional.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): pipeline, data contracts, rendering trade-off,
   implementation phases, acceptance criteria, reusable templates.

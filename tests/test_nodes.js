@@ -22,6 +22,27 @@ const J = x => JSON.parse(JSON.stringify(x));
   let [c] = await runNode('ingest/classify.js', { input: [job] });
   assert.strictEqual(c.json.source.kind, 'direct');
   [c] = await runNode('ingest/direct_url.js', { input: [c.json] });
+  {
+    // Local storage (default): a URL source is downloaded once into the production folder.
+    const [ps] = await runNode('ingest/plan_storage.js', { input: [c.json] });
+    assert.ok(ps.json._fetch_cmd.includes(`curl -sSfL --proto =http,https`) && ps.json._fetch_cmd.includes(`'/data/vidgen/${job.production_id}/source.mp4'`));
+    const [dl] = await runNode('ingest/apply_download.js', { input: [{ exitCode: 0, stdout: 'ok', stderr: '' }], nodes: { 'Plan Source Storage': [ps.json] } });
+    assert.strictEqual(dl.json.source.media_url, `/data/vidgen/${job.production_id}/source.mp4`);
+    assert.ok(dl.json._fetch_cmd === undefined && !dl.json.halt);
+    const [dlBad] = await runNode('ingest/apply_download.js', { input: [{ exitCode: 22, stdout: '', stderr: 'curl: (22) 404' }], nodes: { 'Plan Source Storage': [ps.json] } });
+    assert.strictEqual(dlBad.json.halt.reason, 'download_failed');
+    // Uploaded file: written into the production folder.
+    const up = { json: { ...J(c.json), source: { kind: 'upload' } }, binary: { data: { fileName: 'My Film.MOV', mimeType: 'video/quicktime', data: '' } } };
+    const [pu] = await runNode('ingest/prepare_upload.js', { input: [up] });
+    assert.strictEqual(pu.json._upload.path, `/data/vidgen/${job.production_id}/source.mov`);
+    assert.ok(pu.binary && pu.binary.data, 'binary kept for the write');
+    const [ru] = await runNode('ingest/restore_upload.js', { input: [{ exitCode: 0, stdout: '', stderr: '' }], nodes: { 'Prepare Upload': [pu] } });
+    assert.ok(ru.binary.data);
+    const [lu] = await runNode('ingest/apply_local_upload.js', { input: [{ ...ru.json, fileName: pu.json._upload.path }], nodes: { 'Prepare Upload': [pu], 'Restore Upload': [ru] } });
+    assert.strictEqual(lu.json.source.media_url, pu.json._upload.path);
+    const [luBad] = await runNode('ingest/apply_local_upload.js', { input: [{ error: 'EACCES: permission denied' }], nodes: { 'Prepare Upload': [pu], 'Restore Upload': [ru] } });
+    assert.strictEqual(luBad.json.halt.reason, 'upload_failed');
+  }
   const [pr] = await runNode('ingest/probe_request.js', { input: [c.json] });
   assert.ok(pr.json._probe_url.includes('/edit/stage/probe/https%3A%2F%2Fcdn.example.com'));
   const probe = { success: true, response: { metadata: { streams: [{ codec_type: 'video', width: 1920, height: 1080, r_frame_rate: '24000/1001' }, { codec_type: 'audio' }], format: { duration: '600.5', size: '400000000' } } } };
@@ -171,8 +192,18 @@ const J = x => JSON.parse(JSON.stringify(x));
   };
   const decoded = await runNode('voice/decode_elevenlabs.js', { input: vitems.map(v => fakeEleven(v.json.text)), nodes: { 'Plan Voice': vitems } });
   assert.strictEqual(decoded[0].json.words[0].w, 'He');
-  const uploads = decoded.map((d, k) => ({ secure_url: `https://res.cloudinary.com/demo/video/upload/n${k}.mp3`, duration: +(d.json.text.length * 0.06).toFixed(2) }));
-  [c] = await runNode('voice/apply_voice.js', { input: uploads, nodes: { Start: [job], 'Decode ElevenLabs': decoded, 'Plan Voice': vitems } });
+  assert.ok(vitems[0].json.local_path.startsWith(`/data/vidgen/${job.production_id}/narration_sh01_`));
+  {
+    const cloudJob = J(job); cloudJob.config.storage.mode = 'cloudinary';
+    const uploads = decoded.map((d, k) => ({ secure_url: `https://res.cloudinary.com/demo/video/upload/n${k}.mp3`, duration: +(d.json.text.length * 0.06).toFixed(2) }));
+    const [cv] = await runNode('voice/apply_voice.js', { input: uploads, nodes: { Start: [cloudJob], 'Decode ElevenLabs': decoded, 'Plan Voice': vitems } });
+    assert.ok(cv.json.shorts[0].voice.segments.g01.url.startsWith('https://res.cloudinary.com/'));
+  }
+  // Local storage: the Write File node passes the item through and adds fileName.
+  const written = decoded.map((d, k) => ({ ...d.json, fileName: vitems[k].json.local_path }));
+  [c] = await runNode('voice/apply_voice.js', { input: written, nodes: { Start: [job], 'Decode ElevenLabs': decoded, 'Plan Voice': vitems } });
+  assert.strictEqual(c.json.shorts[0].voice.segments[vitems[0].json.seg_id].url, vitems[0].json.local_path);
+  assert.ok(c.json.shorts[0].voice.segments[vitems[0].json.seg_id].duration > 0, 'duration from ElevenLabs alignment');
   job = c.json;
   assert.strictEqual(job.shorts[0].status, 'voiced');
   assert.strictEqual(Object.keys(job.shorts[0].voice.segments).length, 3);
@@ -217,7 +248,26 @@ const J = x => JSON.parse(JSON.stringify(x));
   assert.strictEqual(job.shorts[0].direction.segments.g01.shots[0].crop.x, 0.4, 'crop comes from the shot log');
 
   // ---------- Render: build edits and compile ----------
-  job.source.media_url = 'https://cdn.example.com/film.mp4';
+  {
+    // Cloud variant: Cloudinary storage with Rendi.
+    const cj = J(job); cj.config.storage.mode = 'cloudinary'; cj.config.render.executor = 'rendi';
+    cj.source.media_url = 'https://cdn.example.com/film.mp4';
+    const edits = await runNode('render/build_edits.js', { input: [cj] });
+    const att = await runNode('render/attach_captions.js', { input: [{ secure_url: 'https://res.cloudinary.com/demo/raw/upload/captions_sh01_r1.ass' }], nodes: { Start: [cj], 'Build Edits': edits } });
+    assert.strictEqual(att[0].json.rendi_body.input_files.in_captions, 'https://res.cloudinary.com/demo/raw/upload/captions_sh01_r1.ass');
+    assert.strictEqual(att[0].json.keep_local, false);
+    const tr = await runNode('render/track_rendi.js', { input: [{ command_id: 'cmd1' }], nodes: { 'Attach Captions': att } });
+    const ev = await runNode('render/eval_rendi.js', { input: [{ status: 'SUCCESS', output_files: { out_1: { storage_url: 'https://storage.rendi.dev/x.mp4' } } }], nodes: { Start: [cj], 'Wait For Rendi': tr } });
+    assert.strictEqual(ev[0].json._all_done, true);
+    const cr = await runNode('render/cloud_results.js', { input: ev, nodes: { Start: [cj] } });
+    const [cc] = await runNode('render/apply_renders.js', { input: [{ secure_url: 'https://res.cloudinary.com/demo/video/upload/v1/vidgen-shorts/p/sh01_r1.mp4', public_id: 'vidgen-shorts/p/sh01_r1' }], nodes: { 'Build Edits': edits, 'Cloud Results': cr, 'Attach Captions': att } });
+    const ca = cc.json.shorts[0].assets;
+    assert.strictEqual(cc.json.shorts[0].status, 'rendered');
+    assert.ok(ca.download_url.includes('/video/upload/fl_attachment/'));
+    assert.ok(ca.poster_url.endsWith('.jpg'));
+  }
+  // Default: everything on the server, rendered with local FFmpeg.
+  job.source.media_url = `/data/vidgen/${job.production_id}/source.mp4`;
   const edits = await runNode('render/build_edits.js', { input: [job] });
   assert.strictEqual(edits.length, 1);
   assert.ok(edits[0].json.ffmpeg.command.includes('loudnorm=I=-14'));
@@ -225,19 +275,41 @@ const J = x => JSON.parse(JSON.stringify(x));
   const edl = edits[0].json._job.shorts[0].timeline;
   assert.ok(edl.duration >= 25 && edl.duration <= 70, `duration ${edl.duration}`);
   assert.ok(edl.source_audio.some(a => a.role === 'dialogue' && a.gain === 1));
-  const att = await runNode('render/attach_captions.js', { input: [{ secure_url: 'https://res.cloudinary.com/demo/raw/upload/captions_sh01_r1.ass' }], nodes: { Start: [job], 'Build Edits': edits } });
-  assert.strictEqual(att[0].json.rendi_body.input_files.in_captions, 'https://res.cloudinary.com/demo/raw/upload/captions_sh01_r1.ass');
-  assert.ok(att[0].json.local_command.includes("ffmpeg -hide_banner"));
-  const tr = await runNode('render/track_rendi.js', { input: [{ command_id: 'cmd1' }], nodes: { 'Attach Captions': att } });
-  const ev = await runNode('render/eval_rendi.js', { input: [{ status: 'SUCCESS', output_files: { out_1: { storage_url: 'https://storage.rendi.dev/x.mp4' } } }], nodes: { Start: [job], 'Wait For Rendi': tr } });
-  assert.strictEqual(ev[0].json._all_done, true);
-  const cr = await runNode('render/cloud_results.js', { input: ev, nodes: { Start: [job] } });
-  [c] = await runNode('render/apply_renders.js', { input: [{ secure_url: 'https://res.cloudinary.com/demo/video/upload/v1/vidgen-shorts/p/sh01_r1.mp4', public_id: 'vidgen-shorts/p/sh01_r1' }], nodes: { 'Build Edits': edits, 'Cloud Results': cr, 'Attach Captions': att } });
+  // Captions are not uploaded: the IF sends the Build Edits item straight on.
+  const att = await runNode('render/attach_captions.js', { input: edits, nodes: { Start: [job], 'Build Edits': edits } });
+  const lc = att[0].json.local_command;
+  const dir = `/data/vidgen/${job.production_id}/sh01_r1`;
+  assert.strictEqual(att[0].json.keep_local, true);
+  assert.ok(lc.includes(`| base64 -d > '${dir}/captions.ass'`), 'captions written by the command');
+  assert.ok(lc.includes(`subtitles=filename='${dir}/captions.ass'`));
+  assert.ok(lc.includes(`'${dir}/poster.jpg'`), 'poster frame extracted');
+  assert.ok(lc.includes(`'/data/vidgen/${job.production_id}/source.mp4'`));
+  const lsr = await runNode('render/local_stored_results.js', { input: [{ exitCode: 0, stdout: `${dir}/out.mp4\n`, stderr: '' }], nodes: { 'Attach Captions': att } });
+  assert.strictEqual(lsr[0].json.state, 'done');
+  const lsrBad = await runNode('render/local_stored_results.js', { input: [{ exitCode: 1, stdout: '', stderr: 'Invalid data found' }], nodes: { 'Attach Captions': att } });
+  assert.ok(lsrBad[0].json.error.includes('Invalid data'));
+  [c] = await runNode('render/apply_renders.js', { input: [{ exitCode: 0 }], nodes: { 'Build Edits': edits, 'Local Stored Results': lsr, 'Attach Captions': att } });
   job = c.json;
   const a = job.shorts[0].assets;
   assert.strictEqual(job.shorts[0].status, 'rendered');
-  assert.ok(a.download_url.includes('/video/upload/fl_attachment/'));
-  assert.ok(a.poster_url.endsWith('.jpg'));
+  assert.strictEqual(a.final_path, `${dir}/out.mp4`);
+  assert.ok(a.final_url.startsWith(`https://n8n.example.com/webhook/vidgen-media?p=${job.production_id}&t=${job.review_token}&s=sh01&k=video`));
+  assert.ok(a.download_url.includes('&k=download') && a.poster_url.includes('&k=poster'));
+  // QC uploads the server file to Gemini.
+  const [qplan] = await runNode('review_qc/plan_review.js', { input: [job] });
+  assert.strictEqual(qplan.json._uploads[0].url, a.final_path);
+  // Media webhook: only recorded files, only with the token.
+  const mreq = (t, k) => ({ req: { p: job.production_id, t, s: 'sh01', k } });
+  let [m] = await runNode('review/resolve_media.js', { input: [{ found: true, job }], nodes: { 'Read Media Request': [mreq(job.review_token, 'download')] } });
+  assert.strictEqual(m.json.path, a.final_path);
+  assert.ok(m.json.disposition.startsWith('attachment;'));
+  [m] = await runNode('review/resolve_media.js', { input: [{ found: true, job }], nodes: { 'Read Media Request': [mreq(job.review_token, 'poster')] } });
+  assert.strictEqual(m.json.mime, 'image/jpeg');
+  [m] = await runNode('review/resolve_media.js', { input: [{ found: true, job }], nodes: { 'Read Media Request': [mreq('wrong', 'video')] } });
+  assert.strictEqual(m.json.ok, false);
+  const tampered = J(job); tampered.shorts[0].assets.final_path = '/etc/passwd';
+  [m] = await runNode('review/resolve_media.js', { input: [{ found: true, job: tampered }], nodes: { 'Read Media Request': [mreq(job.review_token, 'video')] } });
+  assert.strictEqual(m.json.ok, false, 'paths outside the production folder are refused');
 
   // ---------- Quality review with targeted fixes ----------
   const qreqs = await runNode('review_qc/build_requests.js', { input: [{}], nodes: { Start: [job], 'Upload Shorts To Gemini': [{ ref: 'sh01', ok: true, file_uri: 'https://generativelanguage.googleapis.com/v1beta/files/short1' }] } });

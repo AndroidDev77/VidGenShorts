@@ -106,3 +106,23 @@ assert.deepStrictEqual(JSON.parse(JSON.stringify(ss.output.size)), { width: 1080
 fs.writeFileSync(path.join(__dirname, 'out-sample-edl.json'), JSON.stringify(edl, null, 2));
 console.log(`EDL ok: ${edl.video.length} video clips, ${edl.source_audio.length} source-audio clips, ${edl.narration.length} narration clips, ${edl.captions.length} captions`);
 console.log(`FFmpeg ok: ${v.width}x${v.height} ${v.r_frame_rate} ${v.codec_name}/${a.codec_name}, ${outDur.toFixed(2)}s, ${lufs} LUFS`);
+
+// The exact command the server runs with local storage: captions written from base64, render, poster.
+(async () => {
+  const { runNode } = require('./harness');
+  const store = path.join(tmp, 'store');
+  fs.mkdirSync(store);
+  const job = { production_id: "p'1; touch PWNED", config: { storage: { mode: 'local', local_dir: store }, render: { executor: 'local' }, captions: { style: 'karaoke' } } };
+  const ff2 = L.compileFfmpeg(edl, { captions_key: 'in_captions', captions_url: 'PENDING' });
+  const item = { short_id: 'sh01', tag: 'sh01_r1', has_captions: true, ass_data_uri: 'data:text/plain;base64,' + Buffer.from(ass).toString('base64'), ffmpeg: ff2 };
+  const [att] = await runNode('render/attach_captions.js', { input: [item], nodes: { Start: [job], 'Build Edits': [item] } });
+  const outStr = execSync(att.json.local_command, { cwd: tmp, shell: '/bin/sh' }).toString().trim();
+  assert.strictEqual(outStr, att.json.local_output);
+  assert.ok(att.json.local_output.startsWith(path.join(store, 'p_1__touch_PWNED')), 'production ID sanitised in the path');
+  assert.ok(!fs.existsSync(path.join(tmp, 'PWNED')));
+  for (const f of [att.json.local_output, att.json.local_poster, att.json.local_captions]) assert.ok(fs.statSync(f).size > 0, `${f} written`);
+  assert.strictEqual(fs.readFileSync(att.json.local_captions, 'utf8'), ass);
+  const p2 = JSON.parse(sh(`ffprobe -v error -show_streams -of json '${att.json.local_output}'`));
+  assert.strictEqual(p2.streams.find(s => s.codec_type === 'video').height, 1920);
+  console.log('Server render ok: captions written from the edit, MP4 and poster saved in the production folder.');
+})().catch(e => { console.error(e.stderr ? e.stderr.toString().slice(-2000) : e); process.exit(1); });

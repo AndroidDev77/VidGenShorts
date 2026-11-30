@@ -10,12 +10,12 @@ service; check them on your first run.
   the same machine or container, and the Execute Command node enabled (see section 5). n8n Cloud
   can't run FFmpeg; use the Rendi or Shotstack executor there.
 - A public HTTPS URL for n8n, so review links and webhooks work from outside.
-- With the defaults you need only three accounts:
+- With the defaults you need only two accounts:
   - **Gemini**: transcription, story analysis, scriptwriting, directing and quality review.
   - **ElevenLabs**: the narration voice, with exact word timings for captions.
-  - **Cloudinary** (free tier is enough to start): hosts the source, narration and finished Shorts.
 
-  AssemblyAI, ElevenLabs Scribe, Rendi, Shotstack, OpenAI and Anthropic are optional switches in Config.
+  All media stays on the n8n server's disk (section 5a). Cloudinary, AssemblyAI, ElevenLabs Scribe,
+  Rendi, Shotstack, OpenAI and Anthropic are optional switches in Config.
 
 ## 2. Import the workflows
 
@@ -27,7 +27,7 @@ service; check them on your first run.
 4. Open the **Config** node in the Config workflow and fill in:
    - `public_base_url`: your n8n URL, no trailing slash.
    - `workflows.*`: the ID of each imported workflow (the comments name each one).
-   - `cloudinary.cloud_name` and `cloudinary.upload_preset`.
+   - `storage.local_dir`: the folder on the server for media (default `/data/vidgen`; see section 5a).
    - Optional: `voice.voice_id`, `shorts.*`, `captions.*`, `render.executor`, `budget.default_max_usd`,
      `notify.webhook_url`, and the `downstream` targets.
 5. In each workflow's settings, set **Error workflow** to **VidGen Shorts - Util - Error Handler**
@@ -55,7 +55,7 @@ uses it (n8n offers to apply it to the others).
 | VidGen YouTube Data API Key | Query Auth | Name `key`, Value: your YouTube Data API key | Source Ingest (video title and duration for YouTube URLs) |
 | VidGen YouTube OAuth | YouTube OAuth2 API | OAuth client for the channel | 10 YouTube Publisher only |
 
-Cloudinary needs no credential: uploads use an **unsigned upload preset**. Create one in Cloudinary
+Cloudinary is only used with `storage.mode: 'cloudinary'`. It needs no credential: uploads use an **unsigned upload preset**. Create one in Cloudinary
 (Settings, Upload, Upload presets, Signing mode: Unsigned), allow video, audio and raw files, and put
 its name in `cloudinary.upload_preset`. Anyone who learns the preset name can upload to your account,
 so restrict it to a folder and consider a size limit.
@@ -93,18 +93,47 @@ Pick one executor in `render.executor`. All three render the same edit list; see
   - Recent n8n versions disable Execute Command by default. Enable it, for example with
     `NODES_EXCLUDE="[]"`. **Verify** the exact setting for your version.
   - Set `N8N_DEFAULT_BINARY_DATA_MODE=filesystem` so large videos are not held in memory, and allow
-    file access to `render.local.work_dir` (`N8N_RESTRICT_FILE_ACCESS_TO`, default `/tmp/vidgen`).
+    file access to `storage.local_dir` (see section 5a).
   - Give the machine a few CPU cores and some free disk: each Short is encoded as 1080×1920 H.264.
   - Every value placed in a command (URLs, IDs) is shell-quoted, so user input can't run commands.
-- **`rendi`**: hosted FFmpeg. Needs the VidGen Rendi credential. Inputs must be public URLs, which
-  Cloudinary provides. **Verify**: the endpoints `POST /v1/run-ffmpeg-command` and
+- **`rendi`**: hosted FFmpeg. Needs the VidGen Rendi credential and `storage.mode: 'cloudinary'`,
+  because Rendi must download the inputs from public URLs. **Verify**: the endpoints `POST /v1/run-ffmpeg-command` and
   `GET /v1/commands/{id}`, the `{{in_k}}` / `{{out_k}}` placeholder format, and the output file field.
-- **`shotstack`**: managed rendering. Crop and pan, ducking and karaoke captions are approximated
+- **`shotstack`**: managed rendering (also needs `storage.mode: 'cloudinary'`). Crop and pan, ducking and karaoke captions are approximated
   with Shotstack's timeline. **Verify** the HTML asset caption styling and the `stage` versus `v1`
   environment in `shotstack.env`.
 
 Source Ingest reads duration, frame rate and size with ffprobe when rendering locally. With the
 Rendi or Shotstack executor it uses Shotstack's probe endpoint instead, so those need the Shotstack credential.
+
+## 5a. Media storage
+
+`storage.mode: 'local'` (default) keeps every file on the n8n server. Each production gets a folder
+`<storage.local_dir>/<production id>/` holding:
+
+- `source.mp4` (or the uploaded file's extension): uploads are written here, and a source given by
+  URL is downloaded here once with curl;
+- `narration_<short>_<segment>_<id>.mp3`: one file per narration line;
+- `<short>_r<n>/out.mp4`, `poster.jpg` and `captions.ass`: each render attempt.
+
+Setup:
+
+1. Create the folder and let n8n write to it, for example a Docker volume `-v vidgen-media:/data/vidgen`.
+   The folder itself must exist (n8n's file node does not create parent folders; the workflows create
+   the per-production folders with `mkdir -p`).
+2. If you use `N8N_RESTRICT_FILE_ACCESS_TO`, include `storage.local_dir`. Symlinked folders are refused by n8n.
+3. Set `public_base_url` correctly: the review page plays, downloads and shows posters through the
+   Review Portal's `GET /webhook/vidgen-media` webhook, which only serves files recorded on that
+   production and only with its review token. Browsers may not be able to seek within a preview,
+   because n8n's webhook response doesn't support range requests; Download always works.
+4. Gemini still needs a copy of each video to watch it: the Gemini File Upload workflow reads the file
+   from disk and uploads it to the Gemini Files API, where Google deletes it after 48 hours.
+5. Nothing is deleted automatically. A 60-minute 1080p source is around 1–3 GB, and each Short adds
+   about 20–60 MB per render attempt; delete old production folders when you no longer need them.
+
+`storage.mode: 'cloudinary'` uploads everything to Cloudinary instead. Use it with the Rendi or
+Shotstack executor, or with AssemblyAI / ElevenLabs Scribe, which all need public URLs. The workflow
+refuses to start if local storage is combined with one of those.
 
 ## 5b. Transcription
 
@@ -117,13 +146,13 @@ Rendi or Shotstack executor it uses Shotstack's probe endpoint instead, so those
   second off. That mainly loosens how tightly original dialogue clips are trimmed; narration captions
   use the voice's exact timings and are unaffected. **Verify** that `videoMetadata` start and end
   offsets are honoured for your sources.
-- **`assemblyai`**: exact word timings, speakers and filler words. Needs the AssemblyAI credential.
-- **`elevenlabs`**: ElevenLabs Scribe, exact word timings plus sound events. Uses the ElevenLabs credential.
+- **`assemblyai`**: exact word timings, speakers and filler words. Needs the AssemblyAI credential and `storage.mode: 'cloudinary'`.
+- **`elevenlabs`**: ElevenLabs Scribe, exact word timings plus sound events. Uses the ElevenLabs credential and needs `storage.mode: 'cloudinary'`.
 
 ## 6. Sources
 
-- **Uploaded file** (form or multipart webhook): uploaded to Cloudinary, then processed.
-- **Direct media URL** (an `.mp4` link or similar): used as is.
+- **Uploaded file** (form or multipart webhook): saved to the production folder (or Cloudinary).
+- **Direct media URL** (an `.mp4` link or similar): downloaded to the production folder (or used as is with Cloudinary storage).
 - **YouTube URL**: Gemini can watch public YouTube videos directly for transcription and story
   analysis, but rendering needs the media file. YouTube has no download API, so either upload the file, or set
   `youtube_downloader` to a service you are licensed to use. With neither, the run stops with a clear

@@ -18,7 +18,8 @@ const items = [];
         voice_settings: { stability: v.stability, similarity_boost: v.similarity_boost, style: v.style, speed: v.speed, use_speaker_boost: true } },
       openai_body: { model: (v.openai || {}).model || 'gpt-4o-mini-tts', voice: job.input.voice_id || (v.openai || {}).voice || 'onyx', input: g.text, instructions: (v.openai || {}).instructions || '', response_format: 'mp3' },
       public_id: `narration_${short.short_id}_${g.seg_id}_${Date.now().toString(36)}`,
-      folder: `${job.config.cloudinary.folder}/${job.production_id}`,
+      folder: `${(job.config.cloudinary || {}).folder}/${job.production_id}`,
+      local_path: `${prodDir(job)}/narration_${safeSeg(short.short_id)}_${safeSeg(g.seg_id)}_${Date.now().toString(36)}.mp3`,
     });
   });
 });

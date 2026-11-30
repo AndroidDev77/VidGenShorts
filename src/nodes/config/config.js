@@ -64,6 +64,12 @@ const config = {
 
   shotstack: { env: 'stage', base_url: 'https://api.shotstack.io' },   // probe endpoint (and optional executor)
 
+  // Where media lives. 'local' (default): every file stays on the n8n server under local_dir, one
+  // folder per production, and the review page streams it through n8n. Needs render.executor 'local'.
+  // 'cloudinary': files are uploaded to Cloudinary (needed for the rendi/shotstack executors).
+  storage: { mode: 'local', local_dir: '/data/vidgen' },
+
+  // Only used when storage.mode is 'cloudinary'.
   cloudinary: { cloud_name: 'REPLACE_CLOUD_NAME', upload_preset: 'REPLACE_UNSIGNED_PRESET', folder: 'vidgen-shorts' },
 
   shorts: {
@@ -105,7 +111,7 @@ const config = {
   render: {
     executor: 'local',                   // 'local' (FFmpeg on your self-hosted n8n) | 'rendi' (FFmpeg API) | 'shotstack'
     rendi: { vcpu_count: 8, max_command_run_seconds: 900 },
-    local: { work_dir: '/tmp/vidgen' },
+    local: { work_dir: '/tmp/vidgen' },  // scratch space when storage.mode is 'cloudinary'
     poll_interval_sec: 10,
     max_polls: 120,
   },

@@ -11,13 +11,20 @@ $input.all().forEach((it, i) => {
   const short = job.shorts.find(s => s.short_id === meta.short_id);
   if (!short) return;
   const seg = short.script.segments.find(g => g.seg_id === meta.seg_id);
-  const err = meta.error || errorOf(r) || (!r.secure_url ? 'Cloudinary upload failed' : null);
+  // Cloudinary returns secure_url; the Write File node returns fileName (local storage).
+  const url = r.secure_url || (!r.error && r.fileName ? r.fileName : null);
+  const err = meta.error || (r.error ? errorOf(r) : null) || (!url ? (r.fileName === undefined ? 'Cloudinary upload failed' : 'saving the audio failed') : null);
   if (err) {
     short.errors = (short.errors || []).concat(`voice ${meta.seg_id}: ${err}`);
     addEvent(job, 'voice', `${short.short_id} ${meta.seg_id}: ${err}`, 'error');
     return;
   }
-  const dur = +r.duration || meta.tts_duration || 0;
+  let dur = +r.duration || meta.tts_duration || 0;
+  if (!dur) {
+    // No measured length (OpenAI TTS kept on local disk): estimate from the speaking rate.
+    dur = meta.text.split(/\s+/).filter(Boolean).length / (v.words_per_second || 2.6);
+    addEvent(job, 'voice', `${meta.short_id} ${meta.seg_id}: audio length estimated (${round(dur, 2)}s)`, 'warn');
+  }
   let words = meta.words;
   if (!words || !words.length) {
     // Providers without timestamps: spread words across the measured duration by character length.
@@ -27,7 +34,7 @@ $input.all().forEach((it, i) => {
     words = ws.map(w => { const d = dur * (w.length + 1) / total; const o = { w, s: round(t, 3), e: round(t + d * 0.92, 3) }; t += d; return o; });
   }
   short.voice = short.voice || { provider: meta.provider, segments: {} };
-  short.voice.segments[meta.seg_id] = { url: r.secure_url, duration: round(dur, 3), words, provider: meta.provider, voice_id: meta.voice_id, text: meta.text };
+  short.voice.segments[meta.seg_id] = { url, duration: round(dur, 3), words, provider: meta.provider, voice_id: meta.voice_id, text: meta.text };
   seg.voice_status = 'done';
   if (meta.provider === 'openai') addCost(job, { stage: 'voice', provider: 'openai', item: meta.seg_id, short_id: short.short_id, qty: round(dur / 60, 4), unit: 'minute', unit_usd: p.openai_tts_per_minute });
   else addCost(job, { stage: 'voice', provider: 'elevenlabs', item: meta.seg_id, short_id: short.short_id, qty: round(meta.text.length / 1000, 4), unit: '1k_chars', unit_usd: p.elevenlabs_tts_per_1k_chars });

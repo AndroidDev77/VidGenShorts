@@ -28,7 +28,18 @@ def ingest_wf():
                         ("folder", "={{ $json._upload.folder }}"), ("public_id", "={{ $json._upload.public_id }}")],
            timeout=1800000)
     w.code("Apply Upload", "ingest/apply_upload.js")
+    w.if_true("Upload To Cloud?", "={{ $json._upload.cloud }}")
+    w.add("Make Source Folder", "n8n-nodes-base.executeCommand", 1, {"command": "={{ $json._upload.mkdir_cmd }}"}, onError="continueRegularOutput")
+    w.code("Restore Upload", "ingest/restore_upload.js")
+    w.add("Save Upload To Disk", "n8n-nodes-base.readWriteFile", 1,
+          {"operation": "write", "fileName": "={{ $json._upload.path }}", "dataPropertyName": "data"}, onError="continueRegularOutput")
+    w.code("Apply Local Upload", "ingest/apply_local_upload.js")
     w.if_true("Has Media?", "={{ !$json.halt }}")
+    w.code("Plan Source Storage", "ingest/plan_storage.js")
+    w.if_true("Download To Server?", "={{ !!$json._fetch_cmd }}")
+    w.add("Download Source", "n8n-nodes-base.executeCommand", 1, {"command": "={{ $json._fetch_cmd }}"}, onError="continueRegularOutput")
+    w.code("Apply Download", "ingest/apply_download.js")
+    w.if_true("Source Ready?", "={{ !$json.halt }}")
     w.code("Probe Request", "ingest/probe_request.js")
     w.if_true("Probe Locally?", "={{ $json._probe_local }}")
     w.add("Run ffprobe", "n8n-nodes-base.executeCommand", 1, {"command": "={{ $json._ffprobe_cmd }}"}, onError="continueRegularOutput")
@@ -47,15 +58,25 @@ def ingest_wf():
     w.chain("Run Downloader", "Pick Media URL", "Has Media?")
     w.connect("No Downloader", "Has Media?")
     w.connect("Direct URL", "Has Media?")
-    w.chain("Prepare Upload", "Upload To Cloudinary", "Apply Upload", "Has Media?")
-    w.connect("Has Media?", "Probe Request", out=0)
+    w.chain("Prepare Upload", "Upload To Cloud?")
+    w.connect("Upload To Cloud?", "Upload To Cloudinary", out=0)
+    w.connect("Upload To Cloud?", "Make Source Folder", out=1)
+    w.chain("Upload To Cloudinary", "Apply Upload", "Has Media?")
+    w.chain("Make Source Folder", "Restore Upload", "Save Upload To Disk", "Apply Local Upload", "Has Media?")
+    w.connect("Has Media?", "Plan Source Storage", out=0)
     w.connect("Has Media?", "Return", out=1)
+    w.chain("Plan Source Storage", "Download To Server?")
+    w.connect("Download To Server?", "Download Source", out=0)
+    w.connect("Download To Server?", "Probe Request", out=1)
+    w.chain("Download Source", "Apply Download", "Source Ready?")
+    w.connect("Source Ready?", "Probe Request", out=0)
+    w.connect("Source Ready?", "Return", out=1)
     w.chain("Probe Request", "Probe Locally?")
     w.connect("Probe Locally?", "Run ffprobe", out=0)
     w.connect("Probe Locally?", "Probe Source", out=1)
     w.chain("Run ffprobe", "Parse ffprobe", "Source Info")
     w.chain("Probe Source", "Source Info", "Return")
-    w.note("About", "## 1 Source Ingest\nGets a fetchable media URL and real metadata (size, duration, fps, audio) for:\n- uploaded files (to Cloudinary, max 100 MB unsigned)\n- direct video URLs\n- YouTube URLs (metadata via YouTube Data API; media only through an optional downloader you are licensed to use)\n\nffprobe metadata comes from Shotstack's free probe endpoint.", height=300)
+    w.note("About", "## 1 Source Ingest\nGets the source onto this server (default, `storage.mode: local`) or Cloudinary, plus real metadata (size, duration, fps, audio), for:\n- uploaded files\n- direct video URLs (downloaded once to the server)\n- YouTube URLs (metadata via YouTube Data API; media only through an optional downloader you are licensed to use)\n\nMetadata comes from local ffprobe (or Shotstack's probe endpoint with a cloud executor).", height=300)
     return w
 
 
@@ -176,16 +197,22 @@ def voice_wf():
            body_params=[("file", "__binary__"), ("upload_preset", PRESET),
                         ("folder", "={{ $('Plan Voice').item.json.folder }}"),
                         ("public_id", "={{ $('Plan Voice').item.json.public_id }}")], timeout=120000, batch=(4, 500))
+    w.if_true("Store Narration In Cloud?", "={{ $('Start').first().json.config.storage && $('Start').first().json.config.storage.mode === 'cloudinary' }}")
+    w.add("Save Narration To Disk", "n8n-nodes-base.readWriteFile", 1,
+          {"operation": "write", "fileName": "={{ $('Plan Voice').item.json.local_path }}", "dataPropertyName": "data"}, onError="continueRegularOutput")
     w.code("Apply Voice", "voice/apply_voice.js")
     w.code("No Voice Work", "voice/no_voice_work.js")
     w.chain("Start", "Plan Voice", "Provider")
     w.connect("Provider", "ElevenLabs TTS", out=0)
     w.connect("Provider", "OpenAI TTS", out=1)
     w.connect("Provider", "No Voice Work", out=2)
-    w.chain("ElevenLabs TTS", "Decode ElevenLabs", "Audio To File", "Upload Narration")
-    w.chain("OpenAI TTS", "Tag OpenAI Audio", "Upload Narration")
+    w.chain("ElevenLabs TTS", "Decode ElevenLabs", "Audio To File", "Store Narration In Cloud?")
+    w.chain("OpenAI TTS", "Tag OpenAI Audio", "Store Narration In Cloud?")
+    w.connect("Store Narration In Cloud?", "Upload Narration", out=0)
+    w.connect("Store Narration In Cloud?", "Save Narration To Disk", out=1)
     w.connect("Upload Narration", "Apply Voice")
-    w.note("About", "## 5 Voice Generator\nOne TTS request per narration segment (only segments marked pending, so corrections re-voice single lines). ElevenLabs `with-timestamps` gives character timings that become word timings for captions; the measured duration of each clip drives the edit timeline. Audio is stored on Cloudinary.", height=280)
+    w.connect("Save Narration To Disk", "Apply Voice")
+    w.note("About", "## 5 Voice Generator\nOne TTS request per narration segment (only segments marked pending, so corrections re-voice single lines). ElevenLabs `with-timestamps` gives character timings that become word timings for captions; the measured duration of each clip drives the edit timeline. Audio is saved on the server (or Cloudinary with `storage.mode: cloudinary`).", height=280)
     return w
 
 
@@ -218,6 +245,7 @@ def renderer_wf():
     w.http("Upload Captions", "POST", CLOUD_RAW, body_kind="form-urlencoded",
            body_params=[("file", "={{ $json.ass_data_uri || 'data:text/plain;base64,' }}"), ("upload_preset", PRESET),
                         ("folder", "={{ $json.folder }}"), ("public_id", "=captions_{{ $json.tag }}.ass")], timeout=60000)
+    w.if_true("Captions To Cloud?", "={{ $('Start').first().json.config.storage && $('Start').first().json.config.storage.mode === 'cloudinary' }}")
     w.code("Attach Captions", "render/attach_captions.js")
     w.switch("Executor", "={{ $json.executor_index }}", 3)
     # Rendi (FFmpeg as a service)
@@ -234,6 +262,8 @@ def renderer_wf():
     w.add("Read Output", "n8n-nodes-base.readWriteFile", 1,
           {"operation": "read", "fileSelector": "={{ $('Attach Captions').item.json.local_output }}",
            "options": {"dataPropertyName": "data"}}, onError="continueRegularOutput")
+    w.if_true("Keep On Server?", "={{ $('Attach Captions').item.json.keep_local }}")
+    w.code("Local Stored Results", "render/local_stored_results.js")
     w.code("Local Results", "render/local_results.js")
     w.http("Upload Local Render", "POST", CLOUD_VIDEO, body_kind="multipart", binary_field="data",
            body_params=[("file", "__binary__"), ("upload_preset", PRESET), ("folder", "={{ $json.folder }}"),
@@ -255,7 +285,9 @@ def renderer_wf():
     w.code("Apply Renders", "render/apply_renders.js")
     w.code("Nothing To Render", "render/nothing_to_render.js")
     w.chain("Start", "Build Edits", "Anything To Render?")
-    w.connect("Anything To Render?", "Upload Captions", out=0)
+    w.connect("Anything To Render?", "Captions To Cloud?", out=0)
+    w.connect("Captions To Cloud?", "Upload Captions", out=0)
+    w.connect("Captions To Cloud?", "Attach Captions", out=1)
     w.connect("Anything To Render?", "Nothing To Render", out=1)
     w.chain("Upload Captions", "Attach Captions", "Executor")
     w.connect("Executor", "Submit To Rendi", out=0)
@@ -264,12 +296,16 @@ def renderer_wf():
     w.chain("Submit To Rendi", "Track Rendi", "Wait For Rendi", "Get Rendi Status", "Evaluate Rendi", "Rendi Done?")
     w.connect("Rendi Done?", "Cloud Results", out=0)
     w.connect("Rendi Done?", "Wait For Rendi", out=1)
-    w.chain("Run FFmpeg", "Read Output", "Local Results", "Upload Local Render", "Apply Renders")
+    w.chain("Run FFmpeg", "Keep On Server?")
+    w.connect("Keep On Server?", "Local Stored Results", out=0)
+    w.connect("Keep On Server?", "Read Output", out=1)
+    w.connect("Local Stored Results", "Apply Renders")
+    w.chain("Read Output", "Local Results", "Upload Local Render", "Apply Renders")
     w.chain("Submit To Shotstack", "Track Shotstack", "Wait For Shotstack", "Get Shotstack Status", "Evaluate Shotstack", "Shotstack Done?")
     w.connect("Shotstack Done?", "Cloud Results", out=0)
     w.connect("Shotstack Done?", "Wait For Shotstack", out=1)
     w.chain("Cloud Results", "Store Render On Cloudinary", "Apply Renders")
-    w.note("About", "## 7 Edit Compiler and Renderer\n**Build Edits** turns script + voice + director plan into a deterministic **EDL** (video, source-audio, narration and caption tracks with frame-accurate times, crops, ducking gains). The EDL is compiled to:\n- an FFmpeg command (run by **Rendi**, or locally with Execute Command on self-hosted n8n), with ASS karaoke captions and EBU R128 loudness normalisation, or\n- a Shotstack timeline.\n\nFinished MP4s are copied to Cloudinary for storage and download.", height=340)
+    w.note("About", "## 7 Edit Compiler and Renderer\n**Build Edits** turns script + voice + director plan into a deterministic **EDL** (video, source-audio, narration and caption tracks with frame-accurate times, crops, ducking gains). The EDL is compiled to:\n- an FFmpeg command (run by **Rendi**, or locally with Execute Command on self-hosted n8n), with ASS karaoke captions and EBU R128 loudness normalisation, or\n- a Shotstack timeline.\n\nFinished MP4s and posters stay on the server under `storage.local_dir` (served by the Review Portal), or are copied to Cloudinary with `storage.mode: cloudinary`.", height=340)
     return w
 
 
