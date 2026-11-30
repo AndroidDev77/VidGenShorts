@@ -9,7 +9,7 @@ It is a storyteller and editor, not a clipper: the AI finds storylines across th
 sections that are far apart, writes a narration script, and directs the edit shot by shot.
 
 Orchestration is n8n only. There is no custom backend. Rendering is the one step n8n cannot do itself,
-so it goes to an FFmpeg executor (see "Rendering trade-off").
+so it goes to an FFmpeg executor, by default FFmpeg on the self-hosted n8n machine (see "Rendering trade-off").
 
 ## Pipeline
 
@@ -18,8 +18,8 @@ Form / Webhook / Manual / Called-by-workflow
         │
    0 Orchestrator ── Config ── Production Store (Data Tables)
         │
- 1 Source Ingest      URL or file → media URL, probe (duration, fps, size), optional Gemini upload
- 2 Transcriber        words with timings, speakers, disfluencies (AssemblyAI or ElevenLabs Scribe)
+ 1 Source Ingest      URL or file → media URL, probe (local ffprobe, or Shotstack probe)
+ 2 Transcriber        utterances with speakers; default Gemini (approximate word timings), or AssemblyAI / ElevenLabs Scribe
  3 Story Analyst      Gemini watches the video → story map (shots, events, characters, beats)
                       → candidate storylines (may use nonconsecutive sections), ranked
  4 Scriptwriter       hook, rising tension, turn and payoff script per storyline;
@@ -28,7 +28,7 @@ Form / Webhook / Manual / Called-by-workflow
  6 AI Director        tool-calling loop picks exact source shots and timestamps, crop/pan, audio
                       intent per segment → validated edit plan (deterministic fallback)
  7 Edit Compiler and  plan → EDL (timeline JSON) → FFmpeg command + ASS captions → render
-   Renderer           (Rendi, local FFmpeg, or Shotstack) → Cloudinary
+   Renderer           (local FFmpeg by default, or Rendi / Shotstack) → Cloudinary
  8 Quality Reviewer   Gemini watches each render, scores it, and returns targeted fixes
         │                (replace_footage, rewrite_line, adjust_crop, adjust_audio, fix_caption)
         ├── fixes? → back to 5 (only the affected segments are redone), up to qc.max_iterations
@@ -224,8 +224,8 @@ n8n has no video engine, so the render step must go somewhere:
 
 | Executor | How | Good | Watch out |
 |---|---|---|---|
-| `rendi` (default) | hosted FFmpeg API; the compiled command is posted and polled | exact FFmpeg filters, no server to run | third-party service and cost; inputs must be public URLs |
-| `local` | Execute Command node runs FFmpeg on the n8n host | free, full control | Execute Command is disabled by default in recent n8n; the host needs FFmpeg, disk and CPU; not possible on n8n Cloud |
+| `rendi` | hosted FFmpeg API; the compiled command is posted and polled | exact FFmpeg filters, no server to run | third-party service and cost; inputs must be public URLs |
+| `local` (default) | Execute Command node runs FFmpeg on the n8n host | free, full control | Execute Command is disabled by default in recent n8n; the host needs FFmpeg, disk and CPU; not possible on n8n Cloud |
 | `shotstack` | the EDL is compiled to a Shotstack timeline | managed, no FFmpeg | its own timeline model, so crop/pan, ducking and karaoke captions are approximations |
 
 All three run from the same EDL, so switching is one config value.

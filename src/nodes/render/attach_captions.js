@@ -15,11 +15,11 @@ return $input.all().map((it, i) => {
     delete ff.input_files.in_captions;
   }
   const rc = cfg.render || {};
-  const workDir = `${(rc.local || {}).work_dir || '/tmp/vidgen'}/${job.production_id}/${req.tag}`;
+  const workDir = `${(rc.local || {}).work_dir || '/tmp/vidgen'}/${safeSeg(job.production_id)}/${safeSeg(req.tag)}`;
   let local = command;
-  Object.entries(ff.input_files).forEach(([k, url]) => { local = local.split(`{{${k}}}`).join(k === 'in_captions' ? `${workDir}/captions.ass` : `'${url}'`); });
+  Object.entries(ff.input_files).forEach(([k, url]) => { local = local.split(`{{${k}}}`).join(k === 'in_captions' ? `${workDir}/captions.ass` : shq(url)); });
   local = local.split('{{out_1}}').join(`${workDir}/out.mp4`);
-  const localCmd = `set -e; mkdir -p '${workDir}'; ${assUrl ? `curl -sfL '${assUrl}' -o '${workDir}/captions.ass'; ` : ''}ffmpeg -hide_banner -loglevel error ${local}; echo '${workDir}/out.mp4'`;
+  const localCmd = `set -e; mkdir -p ${shq(workDir)}; ${assUrl ? `curl -sfL ${shq(assUrl)} -o ${shq(workDir + '/captions.ass')}; ` : ''}ffmpeg -hide_banner -loglevel error ${local}; echo ${shq(workDir + '/out.mp4')}`;
   return { json: {
     short_id: req.short_id, tag: req.tag, duration: req.duration, executor_index: req.executor_index, folder: req.folder,
     captions_url: assUrl, caption_error: req.has_captions && !assUrl ? (errorOf(r) || 'caption upload failed') : null,

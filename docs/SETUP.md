@@ -6,10 +6,16 @@ service; check them on your first run.
 
 ## 1. Requirements
 
-- n8n 1.113 or later (Data Tables are needed). Tested offline against n8n-nodes-base 2.49.8.
+- **Self-hosted** n8n 1.113 or later (Data Tables are needed), with FFmpeg and ffprobe installed on
+  the same machine or container, and the Execute Command node enabled (see section 5). n8n Cloud
+  can't run FFmpeg; use the Rendi or Shotstack executor there.
 - A public HTTPS URL for n8n, so review links and webhooks work from outside.
-- Accounts for the services you enable (see section 3). The defaults are Gemini, AssemblyAI,
-  ElevenLabs, Rendi, Shotstack (probe only) and Cloudinary.
+- With the defaults you need only three accounts:
+  - **Gemini**: transcription, story analysis, scriptwriting, directing and quality review.
+  - **ElevenLabs**: the narration voice, with exact word timings for captions.
+  - **Cloudinary** (free tier is enough to start): hosts the source, narration and finished Shorts.
+
+  AssemblyAI, ElevenLabs Scribe, Rendi, Shotstack, OpenAI and Anthropic are optional switches in Config.
 
 ## 2. Import the workflows
 
@@ -38,13 +44,13 @@ uses it (n8n offers to apply it to the others).
 
 | Credential name | n8n type | Setting | Used by |
 |---|---|---|---|
-| VidGen Gemini | Header Auth | Name `x-goog-api-key`, Value: your Gemini API key | LLM Gateway, Gemini File Upload |
+| VidGen Gemini | Header Auth | Name `x-goog-api-key`, Value: your Gemini API key | LLM Gateway (all AI stages and transcription), Gemini File Upload |
 | VidGen OpenAI | OpenAI API | API key | LLM Gateway (if a task uses `openai`), OpenAI TTS |
 | VidGen Anthropic | Header Auth | Name `x-api-key`, Value: your Anthropic API key | LLM Gateway (if a task uses `anthropic`); the node adds `anthropic-version: 2023-06-01` |
-| VidGen AssemblyAI | Header Auth | Name `Authorization`, Value: your AssemblyAI key | Transcriber |
+| VidGen AssemblyAI | Header Auth | Name `Authorization`, Value: your AssemblyAI key | Transcriber, only if `transcription.provider` is `assemblyai` |
 | VidGen ElevenLabs | Header Auth | Name `xi-api-key`, Value: your ElevenLabs key | Voice Generator, Transcriber (Scribe option) |
-| VidGen Shotstack | Header Auth | Name `x-api-key`, Value: your Shotstack key for the `shotstack.env` stage | Source Ingest (probe), Renderer (Shotstack executor) |
-| VidGen Rendi | Header Auth | Name `X-API-KEY`, Value: your Rendi key. **Verify** the header name in Rendi's docs | Renderer (Rendi executor) |
+| VidGen Shotstack | Header Auth | Name `x-api-key`, Value: your Shotstack key for the `shotstack.env` stage | Only with the `rendi` or `shotstack` executor (probe and Shotstack renders); local rendering probes with ffprobe |
+| VidGen Rendi | Header Auth | Name `X-API-KEY`, Value: your Rendi key. **Verify** the header name in Rendi's docs | Renderer, only with the `rendi` executor |
 | VidGen Downloader | Header Auth | Whatever your downloader expects, for example `Authorization: Bearer <token>` for Apify | Source Ingest (only if `youtube_downloader.enabled`) |
 | VidGen YouTube Data API Key | Query Auth | Name `key`, Value: your YouTube Data API key | Source Ingest (video title and duration for YouTube URLs) |
 | VidGen YouTube OAuth | YouTube OAuth2 API | OAuth client for the channel | 10 YouTube Publisher only |
@@ -78,29 +84,48 @@ Table string columns accept the size of a long video's job (a 2-hour transcript 
 Pick one executor in `render.executor`. All three render the same edit list; see
 [ARCHITECTURE.md](ARCHITECTURE.md#rendering-trade-off-ffmpeg-without-a-backend) for the trade-off.
 
-- **`rendi`** (default): hosted FFmpeg. Needs the VidGen Rendi credential. Inputs must be public
-  URLs, which Cloudinary provides. **Verify**: the endpoints `POST /v1/run-ffmpeg-command` and
-  `GET /v1/commands/{id}`, the `{{in_k}}` / `{{out_k}}` placeholder format, and the output file field.
-- **`local`**: FFmpeg on the n8n host through the Execute Command node.
-  - Install FFmpeg (with libass) on the host or in the n8n container.
+- **`local`** (default): FFmpeg on your n8n machine through the Execute Command node. Free, and the
+  only executor with no extra account.
+  - Install FFmpeg with libass (for captions), ffprobe and curl where n8n runs. With the official
+    Docker image, build a small image `FROM n8nio/n8n` that adds them
+    (`USER root`, `RUN apk add --no-cache ffmpeg curl`, `USER node`). **Verify** the package manager
+    for your image version.
   - Recent n8n versions disable Execute Command by default. Enable it, for example with
     `NODES_EXCLUDE="[]"`. **Verify** the exact setting for your version.
   - Set `N8N_DEFAULT_BINARY_DATA_MODE=filesystem` so large videos are not held in memory, and allow
-    file access to `render.local.work_dir` (`N8N_RESTRICT_FILE_ACCESS_TO`).
-  - Not available on n8n Cloud.
+    file access to `render.local.work_dir` (`N8N_RESTRICT_FILE_ACCESS_TO`, default `/tmp/vidgen`).
+  - Give the machine a few CPU cores and some free disk: each Short is encoded as 1080×1920 H.264.
+  - Every value placed in a command (URLs, IDs) is shell-quoted, so user input can't run commands.
+- **`rendi`**: hosted FFmpeg. Needs the VidGen Rendi credential. Inputs must be public URLs, which
+  Cloudinary provides. **Verify**: the endpoints `POST /v1/run-ffmpeg-command` and
+  `GET /v1/commands/{id}`, the `{{in_k}}` / `{{out_k}}` placeholder format, and the output file field.
 - **`shotstack`**: managed rendering. Crop and pan, ducking and karaoke captions are approximated
   with Shotstack's timeline. **Verify** the HTML asset caption styling and the `stage` versus `v1`
   environment in `shotstack.env`.
 
-Shotstack's probe endpoint is also used by Source Ingest to read duration, frame rate and size, so the
-Shotstack credential is needed even with the Rendi executor.
+Source Ingest reads duration, frame rate and size with ffprobe when rendering locally. With the
+Rendi or Shotstack executor it uses Shotstack's probe endpoint instead, so those need the Shotstack credential.
+
+## 5b. Transcription
+
+`transcription.provider` picks who writes the transcript:
+
+- **`gemini`** (default): uses your Gemini key. Gemini listens to the video (a YouTube link directly,
+  other sources through the same Gemini upload the Story Analyst reuses), in windows of
+  `transcription.gemini.chunk_minutes` so long videos fit the output limit. It returns timings per
+  utterance; word timings inside an utterance are spread evenly, so they can be a few tenths of a
+  second off. That mainly loosens how tightly original dialogue clips are trimmed; narration captions
+  use the voice's exact timings and are unaffected. **Verify** that `videoMetadata` start and end
+  offsets are honoured for your sources.
+- **`assemblyai`**: exact word timings, speakers and filler words. Needs the AssemblyAI credential.
+- **`elevenlabs`**: ElevenLabs Scribe, exact word timings plus sound events. Uses the ElevenLabs credential.
 
 ## 6. Sources
 
 - **Uploaded file** (form or multipart webhook): uploaded to Cloudinary, then processed.
 - **Direct media URL** (an `.mp4` link or similar): used as is.
-- **YouTube URL**: Gemini can watch public YouTube videos directly for story analysis, but transcription
-  and rendering need the media file. YouTube has no download API, so either upload the file, or set
+- **YouTube URL**: Gemini can watch public YouTube videos directly for transcription and story
+  analysis, but rendering needs the media file. YouTube has no download API, so either upload the file, or set
   `youtube_downloader` to a service you are licensed to use. With neither, the run stops with a clear
   message instead of guessing.
 

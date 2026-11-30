@@ -33,7 +33,8 @@ const config = {
   },
 
   transcription: {
-    provider: 'assemblyai',              // 'assemblyai' | 'elevenlabs'
+    provider: 'gemini',                  // 'gemini' (uses your Gemini key; word timings approximate) | 'assemblyai' | 'elevenlabs'
+    gemini: { model: 'gemini-2.5-flash', chunk_minutes: 20, max_output_tokens: 60000, media_resolution: 'MEDIA_RESOLUTION_LOW' },
     assemblyai: { speech_model: '' },    // '' = account default
     elevenlabs: { model_id: 'scribe_v1' },
     poll_interval_sec: 20,
@@ -102,7 +103,7 @@ const config = {
   },
 
   render: {
-    executor: 'rendi',                   // 'rendi' (FFmpeg API) | 'local' (FFmpeg on your n8n host) | 'shotstack'
+    executor: 'local',                   // 'local' (FFmpeg on your self-hosted n8n) | 'rendi' (FFmpeg API) | 'shotstack'
     rendi: { vcpu_count: 8, max_command_run_seconds: 900 },
     local: { work_dir: '/tmp/vidgen' },
     poll_interval_sec: 10,

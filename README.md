@@ -15,8 +15,9 @@ Give it a URL or a file. It:
 7. has a multimodal reviewer watch each render and apply targeted fixes;
 8. sends a review link. Only approved Shorts go on to optional publishing or animation workflows.
 
-No custom backend: n8n orchestrates everything, and rendering goes to Rendi (hosted FFmpeg),
-FFmpeg on the n8n host, or Shotstack.
+No custom backend: n8n orchestrates everything. By default it needs only a Gemini key, an ElevenLabs
+key, a Cloudinary account and a self-hosted n8n with FFmpeg; Gemini also writes the transcript.
+AssemblyAI, Rendi (hosted FFmpeg) and Shotstack are optional.
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): pipeline, data contracts, rendering trade-off,
   implementation phases, acceptance criteria, reusable templates.

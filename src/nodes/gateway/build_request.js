@@ -4,7 +4,7 @@
 //
 // Request item: { ref, provider, model, system, messages[], tools[], json, max_output_tokens,
 //                 temperature, media_resolution, effort, pricing }
-// messages: {role:'user', parts:[{text}|{media:{kind:'file_uri'|'inline'|'url', uri, mime, data}}]}
+// messages: {role:'user', parts:[{text}|{media:{kind:'file_uri'|'inline'|'url', uri, mime, data, start_sec?, end_sec?}}]}
 //           {role:'assistant', text, tool_calls:[{id,name,args}], raw}
 //           {role:'tool', results:[{id,name,result}]}
 
@@ -29,7 +29,13 @@ function toGemini(r) {
         if (p.text !== undefined) return { text: String(p.text) };
         const md = p.media || {};
         if (md.kind === 'inline') return { inline_data: { mime_type: md.mime, data: md.data } };
-        return { file_data: { file_uri: md.uri, ...(md.mime ? { mime_type: md.mime } : {}) } };
+        const part = { file_data: { file_uri: md.uri, ...(md.mime ? { mime_type: md.mime } : {}) } };
+        if (md.start_sec !== undefined || md.end_sec !== undefined) {
+          part.videoMetadata = {};
+          if (md.start_sec !== undefined) part.videoMetadata.startOffset = `${Math.floor(md.start_sec)}s`;
+          if (md.end_sec !== undefined) part.videoMetadata.endOffset = `${Math.ceil(md.end_sec)}s`;
+        }
+        return part;
       }) });
     } else if (m.role === 'assistant') {
       if (m.raw && m.raw.provider === 'gemini') { contents.push(m.raw.content); continue; }

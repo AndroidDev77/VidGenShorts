@@ -38,7 +38,39 @@ const J = x => JSON.parse(JSON.stringify(x));
   [yt] = await runNode('ingest/no_downloader.js', { input: [yt.json] });
   assert.strictEqual(yt.json.halt.reason, 'youtube_needs_downloader');
 
-  // ---------- Transcribe (AssemblyAI) ----------
+  // ---------- Transcribe (Gemini, the default) ----------
+  {
+    const [gp] = await runNode('transcribe/prepare.js', { input: [job] });
+    assert.strictEqual(gp.json._route, 2);
+    assert.strictEqual(gp.json._upload.length, 1, 'non-YouTube source is uploaded to Gemini');
+    const [gu] = await runNode('transcribe/gemini_apply_upload.js', { input: [{ ok: true, file_uri: 'https://generativelanguage.googleapis.com/v1beta/files/src', file_name: 'files/src', expires_at: new Date(Date.now() + 47 * 3600e3).toISOString() }], nodes: { 'Prepare Transcription': [gp.json] } });
+    assert.ok(gu.json.source.gemini_file_uri.endsWith('/files/src'));
+    // 600 s source with 4-minute windows -> 3 requests, each clipped with offsets.
+    const long = J(gu.json); long.config.transcription.gemini.chunk_minutes = 4;
+    const reqs = await runNode('transcribe/build_gemini.js', { input: [long] });
+    assert.strictEqual(reqs.length, 3);
+    const [gb] = await runNode('gateway/build_request.js', { input: [reqs[1].json] });
+    assert.deepStrictEqual(J(gb.json.body.contents[0].parts[0].videoMetadata), { startOffset: '240s', endOffset: '480s' });
+    // Window 1 answers in absolute time, window 2 relative to its clip (gets shifted).
+    const outs = [
+      { ref: 'w0', ok: true, json: { language: 'en', utterances: [{ s: 100, e: 102.8, sp: 'A', text: 'I told you never to come back here.' }] }, cost_usd: 0.01, usage: { input: 1000 } },
+      { ref: 'w1', ok: true, json: { utterances: [{ s: 10, e: 12, sp: 'B', text: 'You did not listen.' }], audio_events: [{ s: 11, e: 11.5, label: 'door slam' }] }, cost_usd: 0.01, usage: { input: 1000 } },
+      { ref: 'w2', ok: true, json: { utterances: [] }, cost_usd: 0.01, usage: { input: 1000 } },
+    ];
+    const [gn] = await runNode('transcribe/normalize_gemini.js', { input: outs, nodes: { 'Build Gemini Transcript': reqs, 'Gemini Ready?': [long] } });
+    const tr = gn.json.transcript;
+    assert.strictEqual(tr.provider, 'gemini');
+    assert.strictEqual(tr.utterances[1].s, 250, 'clip-relative times shifted into source time');
+    assert.strictEqual(tr.words.length, 12);
+    assert.ok(tr.words[0].s >= 100 && tr.words[7].e <= 102.8 && tr.words[8].s >= 250);
+    assert.strictEqual(tr.audio_events[0].s, 251);
+    assert.ok(gn.json._route === undefined && !gn.json.halt);
+    const [bad] = await runNode('transcribe/normalize_gemini.js', { input: [{ ref: 'w0', ok: false, error: '400 bad request' }], nodes: { 'Build Gemini Transcript': reqs.slice(0, 1), 'Gemini Ready?': [long] } });
+    assert.strictEqual(bad.json.halt.reason, 'transcription_failed');
+  }
+
+  // ---------- Transcribe (AssemblyAI option) ----------
+  job.config.transcription.provider = 'assemblyai';
   const [prep] = await runNode('transcribe/prepare.js', { input: [job] });
   assert.strictEqual(prep.json._aai_body.speaker_labels, true);
   const transcriptText = 'I told you never to come back here. You did not listen. Now everything is gone. We start over tomorrow.';

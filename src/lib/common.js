@@ -3,6 +3,10 @@ function nowIso() { return new Date().toISOString(); }
 function clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }
 function round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }
 function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
+// Shell-quotes one argument for Execute Command (local FFmpeg). Never build commands from raw input.
+function shq(v) { return `'${String(v).replace(/'/g, `'\\''`)}'`; }
+// Safe path segment (production IDs and tags can come from webhook input).
+function safeSeg(v) { return String(v || 'x').replace(/[^A-Za-z0-9_.-]/g, '_').replace(/^\.+/, '_').slice(0, 80); }
 
 function addEvent(job, stage, msg, level = 'info') {
   job.events = job.events || [];

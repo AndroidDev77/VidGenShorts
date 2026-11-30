@@ -4,7 +4,7 @@
   "description": "n8n workflows that turn long videos into AI-narrated storyline Shorts",
   "scripts": {
     "build": "python3 build/build.py",
-    "test": "node tests/validate_workflows.js && node tests/test_nodes.js && node tests/test_gateway.js && node tests/test_edl.js",
+    "test": "node tests/validate_workflows.js && node tests/test_nodes.js && node tests/test_gateway.js && node tests/test_edl.js && node tests/test_local_probe.js",
     "check:n8n": "node tests/check_node_schemas.js"
   }
 }
