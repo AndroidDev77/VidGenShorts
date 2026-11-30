@@ -1,0 +1,91 @@
+{
+  "name": "VidGen Shorts - Downstream - Animation Template",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "1eb38312-c2fe-5726-a826-2ff997a1b3df",
+      "name": "Approved Short",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// TEMPLATE for optional downstream workflows (AI animation, visual stylization, extra editing).\n// Duplicate this workflow, build your steps after this node, and add it to Config.downstream with\n// type 'workflow' and its workflow ID. It runs only after a human approves a Short.\n//\n// Input payload (event \"short_approved\"):\n// {\n//   production_id, short: { short_id, title, description, hashtags, duration_sec,\n//     final_url, download_url, poster_url, captions_url,\n//     script: { segments[] }, timeline: <EDL: video[], source_audio[], narration[], captions[]>, storyline },\n//   source: { title, url, media_url }, workflows: { store, ... }, youtube: {...}\n// }\n// The EDL lets a downstream step restyle individual clips (by source in-point and timeline start)\n// and re-run the same FFmpeg compiler, rather than working on the flattened MP4.\nconst p = $input.first().json;\nif (!p.short || !p.short.final_url) throw new Error('Expected a short_approved payload with short.final_url');\nreturn [{ json: { production_id: p.production_id, short_id: p.short.short_id, video_url: p.short.final_url, edl: p.short.timeline } }];\n"
+      },
+      "id": "62f2f1bd-ea87-5961-93bd-76e9e984430f",
+      "name": "Input Contract",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "1f75597e-68da-576b-985f-a6c802911763",
+      "name": "Add Your Animation Steps Here",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Downstream template (animation, stylization, editing)\nAnimation is deliberately **not** part of the main workflow. Duplicate this workflow, add your steps, and register it in Config.downstream. It receives the approved Short's MP4 plus its EDL, script and storyline.",
+        "width": 420,
+        "height": 260
+      },
+      "id": "e9013a04-a495-5b53-9c9b-1e1f0a272dae",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Approved Short": {
+      "main": [
+        [
+          {
+            "node": "Input Contract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input Contract": {
+      "main": [
+        [
+          {
+            "node": "Add Your Animation Steps Here",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

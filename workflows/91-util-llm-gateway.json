@@ -1,0 +1,289 @@
+{
+  "name": "VidGen Shorts - Util - LLM Gateway",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "18b96f98-c5ca-5c2c-82e1-4120419ce010",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Translates provider-neutral requests into Gemini, OpenAI (Responses API) or Anthropic (Messages API)\n// bodies. One call = one provider. Supports multimodal input, JSON output and tool calling.\n//\n// Request item: { ref, provider, model, system, messages[], tools[], json, max_output_tokens,\n//                 temperature, media_resolution, effort, pricing }\n// messages: {role:'user', parts:[{text}|{media:{kind:'file_uri'|'inline'|'url', uri, mime, data}}]}\n//           {role:'assistant', text, tool_calls:[{id,name,args}], raw}\n//           {role:'tool', results:[{id,name,result}]}\n\nfunction geminiSchema(s) {\n  if (Array.isArray(s)) return s.map(geminiSchema);\n  if (!s || typeof s !== 'object') return s;\n  const out = {};\n  for (const [k, v] of Object.entries(s)) {\n    if (k === 'additionalProperties' || k === '$schema') continue;\n    if (k === 'type' && typeof v === 'string') out.type = v.toUpperCase();\n    else if (k === 'properties') out.properties = Object.fromEntries(Object.entries(v).map(([pk, pv]) => [pk, geminiSchema(pv)]));\n    else out[k] = geminiSchema(v);\n  }\n  return out;\n}\n\nfunction toGemini(r) {\n  const contents = [];\n  for (const m of r.messages || []) {\n    if (m.role === 'user') {\n      contents.push({ role: 'user', parts: (m.parts || []).map(p => {\n        if (p.text !== undefined) return { text: String(p.text) };\n        const md = p.media || {};\n        if (md.kind === 'inline') return { inline_data: { mime_type: md.mime, data: md.data } };\n        return { file_data: { file_uri: md.uri, ...(md.mime ? { mime_type: md.mime } : {}) } };\n      }) });\n    } else if (m.role === 'assistant') {\n      if (m.raw && m.raw.provider === 'gemini') { contents.push(m.raw.content); continue; }\n      const parts = [];\n      if (m.text) parts.push({ text: m.text });\n      (m.tool_calls || []).forEach(tc => parts.push({ functionCall: { name: tc.name, args: tc.args || {} } }));\n      contents.push({ role: 'model', parts });\n    } else if (m.role === 'tool') {\n      contents.push({ role: 'user', parts: (m.results || []).map(t => ({ functionResponse: { name: t.name, response: { result: t.result } } })) });\n    }\n  }\n  const gen = { maxOutputTokens: r.max_output_tokens || 8192 };\n  if (r.temperature !== undefined && r.temperature !== null) gen.temperature = r.temperature;\n  if (r.media_resolution) gen.mediaResolution = r.media_resolution;\n  const body = { contents, generationConfig: gen };\n  if (r.system) body.systemInstruction = { parts: [{ text: r.system }] };\n  if (r.tools && r.tools.length) {\n    body.tools = [{ functionDeclarations: r.tools.map(t => ({ name: t.name, description: t.description, parameters: geminiSchema(t.parameters) })) }];\n    body.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };\n  } else if (r.json) {\n    gen.responseMimeType = 'application/json';\n    if (r.json_schema) gen.responseJsonSchema = r.json_schema;\n  }\n  return {\n    url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(r.model)}:generateContent`,\n    body,\n  };\n}\n\nfunction toOpenAI(r, warnings) {\n  const input = [];\n  for (const m of r.messages || []) {\n    if (m.role === 'user') {\n      const content = [];\n      (m.parts || []).forEach(p => {\n        if (p.text !== undefined) content.push({ type: 'input_text', text: String(p.text) });\n        else {\n          const md = p.media || {};\n          if (!String(md.mime || '').startsWith('image/')) { warnings.push(`openai: skipped ${md.mime || 'media'} input (images only)`); return; }\n          content.push({ type: 'input_image', image_url: md.kind === 'inline' ? `data:${md.mime};base64,${md.data}` : md.uri });\n        }\n      });\n      input.push({ role: 'user', content });\n    } else if (m.role === 'assistant') {\n      if (m.raw && m.raw.provider === 'openai') { input.push(...m.raw.output); continue; }\n      if (m.text) input.push({ role: 'assistant', content: [{ type: 'output_text', text: m.text }] });\n      (m.tool_calls || []).forEach(tc => input.push({ type: 'function_call', call_id: tc.id, name: tc.name, arguments: JSON.stringify(tc.args || {}) }));\n    } else if (m.role === 'tool') {\n      (m.results || []).forEach(t => input.push({ type: 'function_call_output', call_id: t.id, output: JSON.stringify(t.result) }));\n    }\n  }\n  const body = { model: r.model, input, max_output_tokens: r.max_output_tokens || 8192 };\n  if (r.system) body.instructions = r.system;\n  if (r.temperature !== undefined && r.temperature !== null) body.temperature = r.temperature;\n  if (r.effort) body.reasoning = { effort: r.effort };\n  if (r.tools && r.tools.length) body.tools = r.tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters, strict: false }));\n  if (r.json) body.text = { format: r.json_schema ? { type: 'json_schema', name: 'output', schema: r.json_schema, strict: false } : { type: 'json_object' } };\n  return { url: 'https://api.openai.com/v1/responses', body };\n}\n\nfunction toAnthropic(r, warnings) {\n  const messages = [];\n  for (const m of r.messages || []) {\n    if (m.role === 'user') {\n      const content = [];\n      (m.parts || []).forEach(p => {\n        if (p.text !== undefined) content.push({ type: 'text', text: String(p.text) });\n        else {\n          const md = p.media || {};\n          if (!String(md.mime || '').startsWith('image/')) { warnings.push(`anthropic: skipped ${md.mime || 'media'} input (images only)`); return; }\n          content.push({ type: 'image', source: md.kind === 'inline' ? { type: 'base64', media_type: md.mime, data: md.data } : { type: 'url', url: md.uri } });\n        }\n      });\n      messages.push({ role: 'user', content });\n    } else if (m.role === 'assistant') {\n      if (m.raw && m.raw.provider === 'anthropic') { messages.push({ role: 'assistant', content: m.raw.content }); continue; }\n      const content = [];\n      if (m.text) content.push({ type: 'text', text: m.text });\n      (m.tool_calls || []).forEach(tc => content.push({ type: 'tool_use', id: tc.id, name: tc.name, input: tc.args || {} }));\n      messages.push({ role: 'assistant', content });\n    } else if (m.role === 'tool') {\n      messages.push({ role: 'user', content: (m.results || []).map(t => ({ type: 'tool_result', tool_use_id: t.id, content: JSON.stringify(t.result) })) });\n    }\n  }\n  const body = { model: r.model, max_tokens: r.max_output_tokens || 16000, messages };\n  let system = r.system || '';\n  if (r.json && !(r.tools && r.tools.length)) system += '\\n\\nRespond with a single JSON object and nothing else.';\n  if (system) body.system = system;\n  if (r.effort) body.output_config = { effort: r.effort };\n  if (r.tools && r.tools.length) body.tools = r.tools.map(t => ({ name: t.name, description: t.description, input_schema: t.parameters }));\n  return { url: 'https://api.anthropic.com/v1/messages', body };\n}\n\nconst out = $input.all().map((item, i) => {\n  const r = item.json;\n  const warnings = [];\n  let built;\n  if (r.provider === 'gemini') built = toGemini(r);\n  else if (r.provider === 'openai') built = toOpenAI(r, warnings);\n  else if (r.provider === 'anthropic') built = toAnthropic(r, warnings);\n  else throw new Error(`Unknown AI provider \"${r.provider}\". Use gemini, openai or anthropic.`);\n  const providerIndex = { gemini: 0, openai: 1, anthropic: 2 }[r.provider];\n  return { json: { ref: r.ref, provider: r.provider, model: r.model, provider_index: providerIndex, url: built.url, body: built.body, pricing: r.pricing || null, warnings }, pairedItem: { item: i } };\n});\nconst providers = new Set(out.map(o => o.json.provider));\nif (providers.size > 1) throw new Error('LLM Gateway: all items in one call must use the same provider.');\nreturn out;\n"
+      },
+      "id": "89ea9899-6bba-5da3-b133-e98aaa7915d6",
+      "name": "Build Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.provider_index }}"
+      },
+      "id": "08123368-defc-5399-95b5-e538eefe3486",
+      "name": "Provider",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000,
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "76b871ed-7e9d-5d7c-8712-1a7b29768f1f",
+      "name": "Gemini",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_GEMINI",
+          "name": "VidGen Gemini"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000,
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "f617a1a8-d44f-5462-ad77-1dc741e3d670",
+      "name": "OpenAI",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        180
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "REPLACE_OPENAI",
+          "name": "VidGen OpenAI"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 600000,
+          "batching": {
+            "batch": {
+              "batchSize": 2,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "183e8d88-df95-587a-9a98-c49baaf318cf",
+      "name": "Anthropic",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        720,
+        360
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_ANTHROPIC",
+          "name": "VidGen Anthropic"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Converts provider responses into one shape:\n// { ref, ok, provider, model, text, json, tool_calls[], assistant_message, usage{input,output}, cost_usd, finish, error, warnings }\nfunction fromGemini(res) {\n  const cand = (res.candidates || [])[0] || {};\n  const parts = (cand.content && cand.content.parts) || [];\n  const text = parts.filter(p => typeof p.text === 'string' && !p.thought).map(p => p.text).join('');\n  const calls = parts.filter(p => p.functionCall).map((p, k) => ({ id: p.functionCall.id || `call_${k}`, name: p.functionCall.name, args: p.functionCall.args || {} }));\n  const u = res.usageMetadata || {};\n  const blocked = res.promptFeedback && res.promptFeedback.blockReason;\n  return {\n    text, calls, finish: cand.finishReason || (blocked ? 'BLOCKED' : ''),\n    usage: { input: u.promptTokenCount || 0, output: (u.candidatesTokenCount || 0) + (u.thoughtsTokenCount || 0) },\n    raw: { provider: 'gemini', content: cand.content || { role: 'model', parts: [] } },\n    error: blocked ? `Gemini blocked the prompt: ${blocked}` : (!cand.content && !blocked ? `Gemini returned no content (${cand.finishReason || 'unknown'})` : null),\n  };\n}\nfunction fromOpenAI(res) {\n  const output = res.output || [];\n  const text = output.filter(o => o.type === 'message').flatMap(o => o.content || []).filter(c => c.type === 'output_text').map(c => c.text).join('');\n  const calls = output.filter(o => o.type === 'function_call').map(o => ({ id: o.call_id, name: o.name, args: parseJsonLoose(o.arguments) || {} }));\n  const u = res.usage || {};\n  return {\n    text, calls, finish: res.status === 'incomplete' ? `incomplete:${(res.incomplete_details || {}).reason || ''}` : (res.status || ''),\n    usage: { input: u.input_tokens || 0, output: u.output_tokens || 0 },\n    raw: { provider: 'openai', output },\n    error: res.status === 'failed' ? ((res.error && res.error.message) || 'OpenAI response failed') : null,\n  };\n}\nfunction fromAnthropic(res) {\n  const content = res.content || [];\n  const text = content.filter(c => c.type === 'text').map(c => c.text).join('');\n  const calls = content.filter(c => c.type === 'tool_use').map(c => ({ id: c.id, name: c.name, args: c.input || {} }));\n  const u = res.usage || {};\n  return {\n    text, calls, finish: res.stop_reason || '',\n    usage: { input: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0), output: u.output_tokens || 0 },\n    raw: { provider: 'anthropic', content },\n    error: res.stop_reason === 'refusal' ? `Claude declined the request (${(res.stop_details && res.stop_details.category) || 'refusal'})` : null,\n  };\n}\n\nreturn $input.all().map((item, i) => {\n  const req = (pick('Build Request', i) || {}).json || {};\n  const res = item.json || {};\n  const base = { ref: req.ref, provider: req.provider, model: req.model, warnings: req.warnings || [] };\n  const httpErr = errorOf(res);\n  if (httpErr) return { json: { ...base, ok: false, error: httpErr, text: '', json: null, tool_calls: [], usage: { input: 0, output: 0 }, cost_usd: 0 }, pairedItem: { item: i } };\n  const n = req.provider === 'gemini' ? fromGemini(res) : req.provider === 'openai' ? fromOpenAI(res) : fromAnthropic(res);\n  const price = req.pricing || { in_per_m: 0, out_per_m: 0 };\n  const cost = round((n.usage.input * (price.in_per_m || 0) + n.usage.output * (price.out_per_m || 0)) / 1e6, 5);\n  const parsed = n.calls.length ? null : parseJsonLoose(n.text);\n  return {\n    json: {\n      ...base, ok: !n.error, error: n.error, text: n.text, json: parsed, tool_calls: n.calls,\n      assistant_message: { role: 'assistant', text: n.text, tool_calls: n.calls, raw: n.raw },\n      usage: n.usage, cost_usd: cost, finish: n.finish,\n    },\n    pairedItem: { item: i },\n  };\n});\n"
+      },
+      "id": "abda5db0-7ce1-5179-a890-bff3d3dc72e9",
+      "name": "Normalize Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## LLM Gateway\nOne provider-neutral interface for Gemini, OpenAI and Anthropic: text, images/video (Gemini), JSON output and **tool calling**.\n\nInput items: `{ref, provider, model, system, messages[], tools[], json, max_output_tokens, pricing}`.\nOutput items: `{ref, ok, text, json, tool_calls[], assistant_message, usage, cost_usd, error}`.\n\nAppend `assistant_message` plus a `{role:'tool', results[]}` message to continue a tool-calling loop.",
+        "width": 420,
+        "height": 320
+      },
+      "id": "3a4572c3-5ea5-5a05-aed0-b6f939d97910",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Build Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Request": {
+      "main": [
+        [
+          {
+            "node": "Provider",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Provider": {
+      "main": [
+        [
+          {
+            "node": "Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "OpenAI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Anthropic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini": {
+      "main": [
+        [
+          {
+            "node": "Normalize Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI": {
+      "main": [
+        [
+          {
+            "node": "Normalize Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anthropic": {
+      "main": [
+        [
+          {
+            "node": "Normalize Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

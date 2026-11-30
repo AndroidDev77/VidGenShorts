@@ -1,0 +1,277 @@
+{
+  "name": "VidGen Shorts - Downstream - YouTube Publisher",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "c3a1693a-eaf9-514d-9ede-2f715d8c6218",
+      "name": "Approved Short",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Input: the \"short_approved\" payload sent by the review portal.\nconst p = $input.first().json;\nconst s = p.short || {};\nconst yt = p.youtube || {};\nconst tags = (s.hashtags || []).map(h => String(h).replace(/^#/, '')).filter(Boolean);\nconst title = String(s.title || 'Untitled').slice(0, 95);\nconst description = `${s.description || ''}\\n\\n${(s.hashtags || []).join(' ')}${p.source && p.source.title ? `\\n\\nFootage: ${p.source.title}` : ''}`.trim().slice(0, 4900);\nreturn [{ json: { ...p, yt_title: /#shorts/i.test(title) ? title : `${title} #Shorts`.slice(0, 100), yt_description: description, yt_tags: tags.join(','), yt_privacy: yt.privacy_status || 'private', yt_category: yt.category_id || '22', yt_region: yt.region_code || 'US', yt_kids: Boolean(yt.made_for_kids) } }];\n"
+      },
+      "id": "c63885e9-e52f-5d4c-a193-b2abc38a46fe",
+      "name": "Prepare Upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.short.final_url }}",
+        "options": {
+          "timeout": 600000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "77eb34f5-0070-59c7-8f37-c76a0123667a",
+      "name": "Download MP4",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{ $('Prepare Upload').item.json.yt_title }}",
+        "regionCode": "={{ $('Prepare Upload').item.json.yt_region }}",
+        "categoryId": "={{ $('Prepare Upload').item.json.yt_category }}",
+        "binaryProperty": "data",
+        "options": {
+          "description": "={{ $('Prepare Upload').item.json.yt_description }}",
+          "privacyStatus": "={{ $('Prepare Upload').item.json.yt_privacy }}",
+          "tags": "={{ $('Prepare Upload').item.json.yt_tags }}",
+          "selfDeclaredMadeForKids": "={{ $('Prepare Upload').item.json.yt_kids }}"
+        }
+      },
+      "id": "822c9c76-2309-5d9f-a1c1-83fe68173f47",
+      "name": "Upload To YouTube",
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [
+        720,
+        0
+      ],
+      "credentials": {
+        "youTubeOAuth2Api": {
+          "id": "REPLACE_YOUTUBE_OAUTH",
+          "name": "VidGen YouTube OAuth"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const req = $('Prepare Upload').first().json;\nreturn [{ json: { _store: { op: 'load', production_id: req.production_id } } }];\n"
+      },
+      "id": "fbbabc10-b943-5873-a758-a999e99e75b1",
+      "name": "Load Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Prepare Upload').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "0a5b138a-debf-5ff3-a462-97371c81bf66",
+      "name": "Load Production",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Records the YouTube result on the Short in the production record.\nconst req = $('Prepare Upload').first().json;\nconst up = $('Upload To YouTube').first().json || {};\nconst loaded = $input.first().json;\nconst err = up.error ? (up.error.message || String(up.error)) : null;\nconst videoId = up.id || up.uploadId || (up.snippet && up.id) || null;\nif (!loaded.found) return [{ json: { ok: false, error: `production ${req.production_id} not found`, youtube_video_id: videoId } }];\nconst job = loaded.job;\nconst s = job.shorts.find(x => x.short_id === req.short.short_id);\nif (s) {\n  s.downstream = (s.downstream || []).filter(d => d.name !== 'youtube_publish');\n  s.downstream.push({ name: 'youtube_publish', type: 'workflow', status: err ? 'failed' : 'published', at: new Date().toISOString(), youtube_video_id: videoId, youtube_url: videoId ? `https://youtube.com/shorts/${videoId}` : null, error: err });\n  if (!err) s.status = 'published';\n}\njob._store = { op: 'save', message: err ? `VidGen Shorts: YouTube upload failed for \"${req.yt_title}\": ${err}` : `VidGen Shorts: published \"${req.yt_title}\" (${req.yt_privacy}) https://youtube.com/shorts/${videoId}` };\nreturn [{ json: job }];\n"
+      },
+      "id": "0a39065e-06c1-599d-8dbf-ace33bb026df",
+      "name": "Record Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Prepare Upload').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "e87c0d28-80b3-5e1c-b430-1fd98882f77b",
+      "name": "Save Production",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Downstream: YouTube Publisher\nRuns only after a Short is approved on the review page (enable `youtube_publish` in Config.downstream with this workflow's ID). Uploads the stored MP4 with the generated title, description and hashtags, then records the video ID on the Short.\n\nUploads are private by default (`youtube.privacy_status`).",
+        "width": 420,
+        "height": 260
+      },
+      "id": "dd377d16-9471-580a-80d2-1eab442a93ab",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Approved Short": {
+      "main": [
+        [
+          {
+            "node": "Prepare Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Upload": {
+      "main": [
+        [
+          {
+            "node": "Download MP4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download MP4": {
+      "main": [
+        [
+          {
+            "node": "Upload To YouTube",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload To YouTube": {
+      "main": [
+        [
+          {
+            "node": "Load Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Request": {
+      "main": [
+        [
+          {
+            "node": "Load Production",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Production": {
+      "main": [
+        [
+          {
+            "node": "Record Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Result": {
+      "main": [
+        [
+          {
+            "node": "Save Production",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

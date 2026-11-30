@@ -1,0 +1,905 @@
+{
+  "name": "VidGen Shorts - Util - Production Store",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "7d228762-6214-5ca2-901e-a8f488f329e6",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ {save: 0, load: 1, fail_by_execution: 2}[$json._store && $json._store.op] ?? 0 }}"
+      },
+      "id": "10564822-2bca-52ad-8db5-6a3eb47378d9",
+      "name": "Operation",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Turns the job into a row for the vidgen_productions Data Table.\nconst job = clone($input.first().json);\nconst st = job._store || {};\ndelete job._store;\njob.updated_at = nowIso();\nif (st.message) job._notify_text = st.message;\n\n// Word timings are stored compactly as [word, start, end, speaker] tuples.\nconst stored = clone(job);\ndelete stored._notify_text;\nif (stored.transcript && Array.isArray(stored.transcript.words)) {\n  stored.transcript.words_compact = stored.transcript.words.map(w => [w.w, w.s, w.e, w.sp || null]);\n  delete stored.transcript.words;\n}\ndelete stored.halt_handled;\n\nconst row = {\n  production_id: job.production_id,\n  status: job.status || 'unknown',\n  source_url: (job.input && job.input.source_url) || '',\n  source_title: (job.source && job.source.title) || '',\n  review_token: job.review_token || '',\n  execution_id: String(job.execution_id || ''),\n  total_cost_usd: (job.costs && job.costs.total_usd) || 0,\n  shorts_count: (job.shorts || []).length,\n  created_at: job.created_at || nowIso(),\n  updated_at: job.updated_at,\n  data_json: JSON.stringify(stored),\n};\nreturn [{ json: { row, job } }];\n"
+      },
+      "id": "6aec4035-9f91-5528-ac66-2d84a3740dbb",
+      "name": "Production Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "vidgen_productions"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "production_id",
+              "condition": "eq",
+              "keyValue": "={{ $json.row.production_id }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "production_id": "={{ $json.row.production_id }}",
+            "status": "={{ $json.row.status }}",
+            "source_url": "={{ $json.row.source_url }}",
+            "source_title": "={{ $json.row.source_title }}",
+            "review_token": "={{ $json.row.review_token }}",
+            "execution_id": "={{ $json.row.execution_id }}",
+            "total_cost_usd": "={{ $json.row.total_cost_usd }}",
+            "shorts_count": "={{ $json.row.shorts_count }}",
+            "created_at": "={{ $json.row.created_at }}",
+            "updated_at": "={{ $json.row.updated_at }}",
+            "data_json": "={{ $json.row.data_json }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "production_id",
+              "displayName": "production_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_url",
+              "displayName": "source_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_title",
+              "displayName": "source_title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "review_token",
+              "displayName": "review_token",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "execution_id",
+              "displayName": "execution_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "total_cost_usd",
+              "displayName": "total_cost_usd",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "shorts_count",
+              "displayName": "shorts_count",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "created_at",
+              "displayName": "created_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "updated_at",
+              "displayName": "updated_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "data_json",
+              "displayName": "data_json",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "28b989e9-21ad-5fc5-b9bc-f3826387cc2e",
+      "name": "Upsert Production",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// One row per Short for the vidgen_shorts Data Table (a browsable index of generated videos).\nconst { job } = $('Production Row').first().json;\nconst rows = (job.shorts || []).map(s => ({\n  short_key: `${job.production_id}:${s.short_id}`,\n  production_id: job.production_id,\n  short_id: s.short_id,\n  status: s.status || '',\n  rank: s.rank || 0,\n  engagement_score: s.engagement_score || 0,\n  title: s.title || '',\n  description: s.description || '',\n  source_timestamps: ((s.timeline && s.timeline.video) || []).map(c => `${fmtTs(c.in)}-${fmtTs(c.in + c.dur)}`).join('; ')\n    || ((s.storyline && s.storyline.source_ranges) || []).map(r => `${fmtTs(r.start)}-${fmtTs(r.end)}`).join('; '),\n  duration_sec: s.duration_sec || 0,\n  final_url: (s.assets && s.assets.final_url) || '',\n  download_url: (s.assets && s.assets.download_url) || '',\n  poster_url: (s.assets && s.assets.poster_url) || '',\n  cost_usd: shortCost(job, s.short_id),\n  qc_score: (s.qc && s.qc.last_score) || 0,\n  review_decision: (s.review && s.review.decision) || '',\n  downstream_status: (s.downstream || []).map(d => `${d.name}:${d.status}`).join(', '),\n  updated_at: nowIso(),\n}));\nif (!rows.length) return [{ json: { _none: true } }];\nreturn rows.map(r => ({ json: r }));\n"
+      },
+      "id": "2780b5bd-5d9e-594b-86d8-5652f6f2a361",
+      "name": "Short Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8875005e-fb8c-58ac-8479-9bb26eea9270",
+              "leftValue": "={{ !$json._none }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "7e903847-3de9-50aa-b62f-c89a08070bcd",
+      "name": "Any Shorts?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "vidgen_shorts"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "short_key",
+              "condition": "eq",
+              "keyValue": "={{ $json.short_key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "short_key": "={{ $json.short_key }}",
+            "production_id": "={{ $json.production_id }}",
+            "short_id": "={{ $json.short_id }}",
+            "status": "={{ $json.status }}",
+            "rank": "={{ $json.rank }}",
+            "engagement_score": "={{ $json.engagement_score }}",
+            "title": "={{ $json.title }}",
+            "description": "={{ $json.description }}",
+            "source_timestamps": "={{ $json.source_timestamps }}",
+            "duration_sec": "={{ $json.duration_sec }}",
+            "final_url": "={{ $json.final_url }}",
+            "download_url": "={{ $json.download_url }}",
+            "poster_url": "={{ $json.poster_url }}",
+            "cost_usd": "={{ $json.cost_usd }}",
+            "qc_score": "={{ $json.qc_score }}",
+            "review_decision": "={{ $json.review_decision }}",
+            "downstream_status": "={{ $json.downstream_status }}",
+            "updated_at": "={{ $json.updated_at }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "short_key",
+              "displayName": "short_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "production_id",
+              "displayName": "production_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "short_id",
+              "displayName": "short_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "rank",
+              "displayName": "rank",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "engagement_score",
+              "displayName": "engagement_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "description",
+              "displayName": "description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "source_timestamps",
+              "displayName": "source_timestamps",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "duration_sec",
+              "displayName": "duration_sec",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "final_url",
+              "displayName": "final_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "download_url",
+              "displayName": "download_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "poster_url",
+              "displayName": "poster_url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "cost_usd",
+              "displayName": "cost_usd",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "qc_score",
+              "displayName": "qc_score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "review_decision",
+              "displayName": "review_decision",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "downstream_status",
+              "displayName": "downstream_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "updated_at",
+              "displayName": "updated_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        }
+      },
+      "id": "61bb3392-45b3-5f23-a6aa-61697b167fcf",
+      "name": "Upsert Short",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\nconst { job } = $('Production Row').first().json;\nconst url = (job.config && job.config.notify && job.config.notify.webhook_url) || '';\nconst text = job._notify_text || '';\nreturn [{ json: { job, notify: Boolean(url && text), notify_url: url, notify_body: { text, content: text } } }];\n"
+      },
+      "id": "f76ef13b-7e61-5e15-8851-a156195206b6",
+      "name": "After Save",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ceaff7ea-3caf-59da-a19a-b47b363a0aaa",
+              "leftValue": "={{ $json.notify }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "88945ef0-65a4-52c2-9304-5b876b82bcb3",
+      "name": "Notify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.notify_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notify_body) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "63f3cf39-7c48-5d24-8979-e96b07b820a7",
+      "name": "Send Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const { job } = $('After Save').first().json;\ndelete job._notify_text;\nreturn [{ json: job }];\n"
+      },
+      "id": "636d2be7-1036-5696-9c14-28468afde6ce",
+      "name": "Return Job",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "vidgen_productions"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "production_id",
+              "condition": "eq",
+              "keyValue": "={{ $json._store.production_id }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "id": "45282b37-903e-534e-878f-c340dfc424be",
+      "name": "Get Production",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        480,
+        180
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Output: { found, job } for the requested production.\nconst rows = $input.all().map(i => i.json).filter(r => r && r.data_json);\nif (!rows.length) return [{ json: { found: false, job: null } }];\nconst job = parseJsonLoose(rows[0].data_json);\nif (job && job.transcript && Array.isArray(job.transcript.words_compact)) {\n  job.transcript.words = job.transcript.words_compact.map(([w, s, e, sp]) => ({ w, s, e, sp }));\n  delete job.transcript.words_compact;\n}\nreturn [{ json: { found: Boolean(job), job } }];\n"
+      },
+      "id": "9c45ecff-8a97-555d-a5c0-7400f3acca59",
+      "name": "Parse Production",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "row",
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "",
+          "cachedResultName": "vidgen_productions"
+        },
+        "matchType": "allConditions",
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "execution_id",
+              "condition": "eq",
+              "keyValue": "={{ $json._store.execution_id }}"
+            }
+          ]
+        },
+        "returnAll": false,
+        "limit": 1
+      },
+      "id": "022f5c1d-a163-545c-a5f2-c67a036111b0",
+      "name": "Find By Execution",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1,
+      "position": [
+        480,
+        360
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Called by the error handler: marks the production run by this execution as failed.\nconst req = $('Start').first().json._store || {};\nconst rows = $input.all().map(i => i.json).filter(r => r && r.data_json);\nif (!rows.length) return [{ json: { found: false } }];\nconst job = parseJsonLoose(rows[0].data_json) || {};\njob.status = 'failed';\njob.errors = job.errors || [];\njob.errors.push({ at: nowIso(), stage: req.stage || 'unknown', message: req.error || 'workflow error' });\naddEvent(job, req.stage || 'unknown', `Run failed: ${req.error || 'workflow error'}`, 'error');\njob._store = { op: 'save', message: `VidGen Shorts: production ${job.production_id} failed at ${req.stage || 'unknown'}: ${req.error || ''}` };\nreturn [{ json: { found: true, ...job } }];\n"
+      },
+      "id": "0ba11fcb-c33c-5442-8391-5ebc4c61fa5e",
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "73d20ef9-c1a6-5ec1-a42b-066ae3fab7bd",
+              "leftValue": "={{ $json.found }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "3ba44c45-e44a-5457-a399-76ff5d64deba",
+      "name": "Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { found: false } }];\n"
+      },
+      "id": "0d555ee1-0320-52c8-9070-6a0a89ca291a",
+      "name": "Not Found",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Production Store\nPersists productions and Shorts in **n8n Data Tables**:\n- `vidgen_productions` (one row per run, full JSON in `data_json`)\n- `vidgen_shorts` (one browsable row per Short)\n\nOps via `_store.op`: `save` (returns the job, optionally notifies with `_store.message`), `load` (`{found, job}`), `fail_by_execution`.\n\nAfter import, open each Data Table node and select the table.",
+        "width": 420,
+        "height": 320
+      },
+      "id": "10fa347b-5544-58d4-8b83-42cfb0a1be2c",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Operation": {
+      "main": [
+        [
+          {
+            "node": "Production Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Production",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Find By Execution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Production Row": {
+      "main": [
+        [
+          {
+            "node": "Upsert Production",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Production": {
+      "main": [
+        [
+          {
+            "node": "Short Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Short Rows": {
+      "main": [
+        [
+          {
+            "node": "Any Shorts?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Shorts?": {
+      "main": [
+        [
+          {
+            "node": "Upsert Short",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "After Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Short": {
+      "main": [
+        [
+          {
+            "node": "After Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "After Save": {
+      "main": [
+        [
+          {
+            "node": "Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify?": {
+      "main": [
+        [
+          {
+            "node": "Send Notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Notification": {
+      "main": [
+        [
+          {
+            "node": "Return Job",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Production": {
+      "main": [
+        [
+          {
+            "node": "Parse Production",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find By Execution": {
+      "main": [
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed": {
+      "main": [
+        [
+          {
+            "node": "Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Found?": {
+      "main": [
+        [
+          {
+            "node": "Production Row",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

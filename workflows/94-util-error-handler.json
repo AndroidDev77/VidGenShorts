@@ -1,0 +1,252 @@
+{
+  "name": "VidGen Shorts - Util - Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "d4fed2db-d08a-58be-a01f-486d56d73aa9",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_CONFIG_WORKFLOW_ID"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "0943cb3d-e745-595a-848e-a4dfd84fe69a",
+      "name": "Load Config",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\nconst cfg = $('Load Config').first().json;\nconst e = $('Error Trigger').first().json;\nconst exec = e.execution || {};\nconst wf = e.workflow || {};\nconst msg = (exec.error && exec.error.message) || 'Unknown error';\nconst text = `VidGen Shorts error in \"${wf.name || 'workflow'}\" at node \"${exec.lastNodeExecuted || '?'}\": ${msg}${exec.url ? `\\n${exec.url}` : ''}`;\nreturn [{ json: {\n  _store: { op: 'fail_by_execution', execution_id: String(exec.id || ''), stage: exec.lastNodeExecuted || wf.name || 'unknown', error: msg },\n  text, notify_url: (cfg.notify && cfg.notify.webhook_url) || '', config: cfg,\n} }];\n"
+      },
+      "id": "ac0e4a3d-63a4-5781-92ad-b532d727986d",
+      "name": "Describe Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $json.config.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "930a9533-8fd6-5620-b6e6-6e100464cf41",
+      "name": "Mark Production Failed",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// If the failed run wasn't found in the production table, notify directly.\nconst d = $('Describe Error').first().json;\nconst r = $input.first().json || {};\nconst handled = r.production_id && r.status === 'failed';\nreturn [{ json: { notify: Boolean(!handled && d.notify_url), notify_url: d.notify_url, notify_body: { text: d.text, content: d.text } } }];\n"
+      },
+      "id": "39cf9644-27fc-5e00-aa81-7cd391bb8ea5",
+      "name": "Direct Notify?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f8c4d1f6-590a-53a5-b4f9-a328f110f818",
+              "leftValue": "={{ $json.notify }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "e8d273ce-d4f7-504d-9a33-0748d3056fb7",
+      "name": "Notify?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.notify_url }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.notify_body) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "2478ced3-4ba5-55ce-b263-a7fe03ad8f31",
+      "name": "Send Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "## Error Handler\nSet this as the **Error workflow** in the settings of the main orchestrator and review portal. It marks the production as failed and sends a notification.\n\nSet the Config workflow ID in **Load Config**.",
+        "width": 420,
+        "height": 260
+      },
+      "id": "1046ee0a-06f8-546f-8941-b8e7ed79ec58",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Config": {
+      "main": [
+        [
+          {
+            "node": "Describe Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Describe Error": {
+      "main": [
+        [
+          {
+            "node": "Mark Production Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Production Failed": {
+      "main": [
+        [
+          {
+            "node": "Direct Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Direct Notify?": {
+      "main": [
+        [
+          {
+            "node": "Notify?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notify?": {
+      "main": [
+        [
+          {
+            "node": "Send Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

@@ -1,0 +1,471 @@
+{
+  "name": "VidGen Shorts - Util - Gemini File Upload",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "5c7827aa-e8e8-5c14-91f3-1641ce4cb401",
+      "name": "Start",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Input items: { ref, url, mime, size_bytes, display_name, poll_interval_sec, max_polls }\nreturn $input.all().map((it, i) => ({\n  json: {\n    ref: it.json.ref, url: it.json.url, mime: it.json.mime || 'video/mp4',\n    size_bytes: it.json.size_bytes || null,\n    display_name: String(it.json.display_name || it.json.ref || 'vidgen').slice(0, 120),\n    poll_interval_sec: it.json.poll_interval_sec || 10, max_polls: it.json.max_polls || 90,\n  },\n  pairedItem: { item: i },\n}));\n"
+      },
+      "id": "dc53076b-c4d2-5e80-92e3-a2b1fc88f075",
+      "name": "Prepare Upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/upload/v1beta/files",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Goog-Upload-Protocol",
+              "value": "resumable"
+            },
+            {
+              "name": "X-Goog-Upload-Command",
+              "value": "start"
+            },
+            {
+              "name": "X-Goog-Upload-Header-Content-Type",
+              "value": "={{ $json.mime }}"
+            },
+            {
+              "name": "X-Goog-Upload-Header-Content-Length",
+              "value": "={{ $json.size_bytes || '' }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ file: { display_name: $json.display_name } }) }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "fullResponse": true
+            }
+          }
+        }
+      },
+      "id": "31ed450c-237d-5ec9-bdc9-01d66d77867c",
+      "name": "Start Upload Session",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_GEMINI",
+          "name": "VidGen Gemini"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Reads the resumable-upload session URL from the response headers of the start request.\nreturn $input.all().map((it, i) => {\n  const req = pick('Prepare Upload', i).json;\n  const h = (it.json && it.json.headers) || {};\n  const url = h['x-goog-upload-url'] || h['X-Goog-Upload-URL'];\n  return { json: { ...req, upload_url: url || null, error: url ? null : (errorOf(it.json) || `no upload URL (HTTP ${it.json.statusCode})`) }, pairedItem: { item: i } };\n});\n"
+      },
+      "id": "b7c748e1-a73a-52df-a740-6be0eb9ce326",
+      "name": "Attach Upload URL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 1800000,
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          }
+        }
+      },
+      "id": "11253ee4-7c59-55d6-a3e6-884e23de65a7",
+      "name": "Download Media",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        960,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Pairs each downloaded file with its upload session.\nreturn $input.all().map((it, i) => {\n  const req = pick('Attach Upload URL', i).json;\n  const err = req.error || errorOf(it.json) || (!it.binary || !it.binary.data ? 'download failed' : null);\n  return { json: { ...req, error: err }, binary: it.binary, pairedItem: { item: i } };\n});\n"
+      },
+      "id": "8a8ced43-c9a7-5a99-a1aa-fc4d21998940",
+      "name": "Merge Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.upload_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Goog-Upload-Offset",
+              "value": "0"
+            },
+            {
+              "name": "X-Goog-Upload-Command",
+              "value": "upload, finalize"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 1800000
+        }
+      },
+      "id": "23417743-077b-538c-a9e0-2e9a90c0a525",
+      "name": "Upload Bytes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1440,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_GEMINI",
+          "name": "VidGen Gemini"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\nreturn $input.all().map((it, i) => {\n  const req = pick('Merge Binary', i).json;\n  const f = (it.json && it.json.file) || {};\n  const err = req.error || errorOf(it.json) || (!f.name ? 'upload returned no file' : null);\n  return {\n    json: {\n      ref: req.ref, mime: req.mime, poll_interval_sec: req.poll_interval_sec, max_polls: req.max_polls,\n      file_name: f.name || null, file_uri: f.uri || null, expires_at: f.expirationTime || null,\n      state: err ? 'failed' : (f.state === 'ACTIVE' ? 'done' : 'pending'), error: err, attempt: 0,\n      status_url: f.name ? `https://generativelanguage.googleapis.com/v1beta/${f.name}` : null,\n    },\n    pairedItem: { item: i },\n  };\n});\n"
+      },
+      "id": "98c12d16-a131-59a0-9763-5bfe587361a8",
+      "name": "Track Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": "={{ $json.poll_interval_sec || 10 }}",
+        "unit": "seconds"
+      },
+      "id": "d59cccbf-9d32-5319-aef3-a4c7ab40018d",
+      "name": "Wait For Processing",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1920,
+        0
+      ],
+      "webhookId": "fcde5b8d-0f53-58bf-9c45-e4d64dd4fb21"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.status_url || 'https://generativelanguage.googleapis.com/v1beta/files/none' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "d7adc5da-bf01-5020-a1ca-9a6a4fd1d52b",
+      "name": "Get File State",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2160,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_GEMINI",
+          "name": "VidGen Gemini"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\nconst max = ($('Track Files').first().json.max_polls) || 90;\nreturn pollStep('Wait For Processing', max, (res, st) => {\n  const e = errorOf(res);\n  if (e) return { state: 'pending', error: e };\n  if (res.state === 'ACTIVE') return { state: 'done', result: { uri: res.uri } };\n  if (res.state === 'FAILED') return { state: 'failed', error: (res.error && res.error.message) || 'Gemini could not process the file' };\n  return { state: 'pending' };\n});\n"
+      },
+      "id": "5903fdf1-05a0-5a91-976e-281ea2ac08d7",
+      "name": "Evaluate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "36e70be8-973c-5e3e-9d40-deb38596fd7e",
+              "leftValue": "={{ $json._all_done }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "5973f2e0-576a-5b15-8fc4-246cfef81891",
+      "name": "All Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Output: { ref, ok, file_uri, file_name, mime, expires_at, error }\nreturn $input.all().map((it, i) => ({\n  json: {\n    ref: it.json.ref, ok: it.json.state === 'done', file_uri: it.json.file_uri, file_name: it.json.file_name,\n    mime: it.json.mime, expires_at: it.json.expires_at, error: it.json.state === 'done' ? null : it.json.error,\n  },\n  pairedItem: { item: i },\n}));\n"
+      },
+      "id": "4469f1db-9c95-5bd7-b25c-ec44842ee131",
+      "name": "Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Gemini File Upload\nStreams a video into the Gemini Files API (resumable upload) and waits until it is ACTIVE, so Gemini can watch non-YouTube sources and finished Shorts.\n\nInput: `{ref, url, mime, size_bytes, display_name}`. Output: `{ref, ok, file_uri, file_name, expires_at, error}`.\nFiles expire after 48 hours.\n\nLarge sources pass through n8n: set `N8N_DEFAULT_BINARY_DATA_MODE=filesystem`.",
+        "width": 420,
+        "height": 320
+      },
+      "id": "f993945c-8a92-5269-b608-017062344dfa",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "Prepare Upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Upload": {
+      "main": [
+        [
+          {
+            "node": "Start Upload Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Upload Session": {
+      "main": [
+        [
+          {
+            "node": "Attach Upload URL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Upload URL": {
+      "main": [
+        [
+          {
+            "node": "Download Media",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Media": {
+      "main": [
+        [
+          {
+            "node": "Merge Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Binary": {
+      "main": [
+        [
+          {
+            "node": "Upload Bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Bytes": {
+      "main": [
+        [
+          {
+            "node": "Track Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Track Files": {
+      "main": [
+        [
+          {
+            "node": "Wait For Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait For Processing": {
+      "main": [
+        [
+          {
+            "node": "Get File State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get File State": {
+      "main": [
+        [
+          {
+            "node": "Evaluate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate": {
+      "main": [
+        [
+          {
+            "node": "All Processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All Processed?": {
+      "main": [
+        [
+          {
+            "node": "Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait For Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

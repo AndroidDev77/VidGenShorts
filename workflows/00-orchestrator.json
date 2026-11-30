@@ -1,0 +1,1860 @@
+{
+  "name": "VidGen Shorts - 0 Orchestrator",
+  "nodes": [
+    {
+      "parameters": {
+        "formTitle": "VidGen Shorts",
+        "formDescription": "Turn a long video into narrated storyline Shorts made from its original footage. Give a direct video URL (or YouTube URL with a downloader configured) or upload a file.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Video URL",
+              "placeholder": "https://..."
+            },
+            {
+              "fieldLabel": "Upload video",
+              "fieldType": "file",
+              "multipleFiles": false,
+              "acceptFileTypes": ".mp4,.mov,.mkv,.webm"
+            },
+            {
+              "fieldLabel": "Number of Shorts",
+              "fieldType": "number",
+              "placeholder": "3"
+            },
+            {
+              "fieldLabel": "Minimum seconds",
+              "fieldType": "number",
+              "placeholder": "30"
+            },
+            {
+              "fieldLabel": "Maximum seconds",
+              "fieldType": "number",
+              "placeholder": "60"
+            },
+            {
+              "fieldLabel": "Narration voice ID",
+              "placeholder": "optional ElevenLabs voice ID"
+            },
+            {
+              "fieldLabel": "Notes for the storyteller",
+              "fieldType": "textarea",
+              "placeholder": "optional: angle, audience, things to avoid"
+            }
+          ]
+        },
+        "responseMode": "onReceived",
+        "options": {
+          "respondWithOptions": {
+            "values": {
+              "formSubmittedText": "Started. You will get a review link when the Shorts are ready."
+            }
+          }
+        }
+      },
+      "id": "0a202a67-d0b3-59d5-bcd6-75067f3dd28c",
+      "name": "Form",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "53395674-e1b4-5ba6-8853-efed4243c3d2"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "vidgen-shorts",
+        "responseMode": "responseNode",
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "id": "b2f5c48b-ba3d-5dff-b03c-485cfa6b8163",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        180
+      ],
+      "webhookId": "61a1efda-7a0a-5546-8c4f-cbe27c464c9e"
+    },
+    {
+      "parameters": {},
+      "id": "77a56f41-813a-58c1-87f5-e3ae1f567d62",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "d8686d56-8c9a-5586-aa17-14558b0aa24d",
+      "name": "Called By Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Maps the n8n Form fields to the standard input.\nconst f = $input.first();\nconst j = f.json;\nconst num = v => (v === undefined || v === null || v === '' ? undefined : Number(v));\nconst files = f.binary ? Object.keys(f.binary) : [];\nreturn [{ json: { action: 'new', input: {\n  source_url: j['Video URL'] || '', max_shorts: num(j['Number of Shorts']), target_min_sec: num(j['Minimum seconds']), target_max_sec: num(j['Maximum seconds']),\n  notes: j['Notes for the storyteller'] || '', voice_id: j['Narration voice ID'] || '', trigger: 'form',\n} }, binary: files.length ? { data: f.binary[files[0]] } : undefined }];\n"
+      },
+      "id": "0184452d-6f96-5427-82b2-1e451bc9cc6b",
+      "name": "Map Form Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Accepts JSON {source_url, max_shorts, ...} or multipart with a file field.\nconst f = $input.first();\nconst b = f.json.body || {};\nconst q = f.json.query || {};\nconst v = k => (b[k] !== undefined ? b[k] : q[k]);\nconst id = v('production_id') || `vgs_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}_${Math.random().toString(36).slice(2, 8)}`;\nconst files = f.binary ? Object.keys(f.binary) : [];\nreturn [{ json: {\n  action: v('action') || 'new', production_id: id, short_id: v('short_id'), notes: v('notes'),\n  input: { source_url: v('source_url') || v('url') || '', max_shorts: v('max_shorts'), target_min_sec: v('target_min_sec'), target_max_sec: v('target_max_sec'), notes: v('notes') || '', voice_id: v('voice_id') || '', language: v('language') || 'auto', budget_usd: v('budget_usd'), trigger: 'webhook' },\n}, binary: files.length ? { data: f.binary[files[0]] } : undefined }];\n"
+      },
+      "id": "22c232ad-51f5-51ff-b9c0-abe191bccc7c",
+      "name": "Map Webhook Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ accepted: true, action: $json.action, production_id: $json.production_id }) }}",
+        "options": {
+          "responseCode": 202
+        }
+      },
+      "id": "368d1778-7681-58ac-b643-e23c00a7273d",
+      "name": "Respond Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Example input for testing from the editor. Replace the URL with a direct MP4 link you own.\nreturn [{ json: { action: 'new', input: {\n  source_url: 'https://example.com/your-long-video.mp4',\n  max_shorts: 2, target_min_sec: 30, target_max_sec: 60, notes: '', trigger: 'manual',\n} } }];\n"
+      },
+      "id": "4ad21284-1b94-5e5e-afbf-22bbf844a48a",
+      "name": "Manual Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Input when another workflow (for example the review portal) calls the orchestrator.\nconst j = $input.first().json;\nreturn [{ json: { action: j.action || 'new', production_id: j.production_id, short_id: j.short_id, notes: j.notes, input: j.input || {} } }];\n"
+      },
+      "id": "8dcc5bf4-870e-51da-9dc1-4058dcc7242b",
+      "name": "Map Workflow Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        540
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "c98e8325-228d-52f1-a417-80aefdb30727",
+      "name": "Raw Input",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_CONFIG_WORKFLOW_ID"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "71a0a71d-dab6-53f9-92d8-460f00036881",
+      "name": "Load Config",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Creates the production record (new runs) or a load request (regenerate / publish an existing run).\nconst raw = $('Raw Input').first();\nconst cfg = $('Load Config').first().json;\nconst r = raw.json;\nconst action = r.action || 'new';\nif (action !== 'new') {\n  return [{ json: { _store: { op: 'load', production_id: r.production_id }, _action: action, _req: r } }];\n}\nconst sh = cfg.shorts;\nconst n = v => (v === undefined || v === null || v === '' || isNaN(+v) ? undefined : +v);\nconst i = r.input || {};\nconst token = Array.from({ length: 24 }, () => 'abcdefghijkmnpqrstuvwxyz23456789'[Math.floor(Math.random() * 32)]).join('');\nconst job = {\n  schema_version: '3.0',\n  production_id: r.production_id || `vgs_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}_${Math.random().toString(36).slice(2, 8)}`,\n  review_token: token,\n  created_at: nowIso(), execution_id: String($execution.id), status: 'created', stage: 'input',\n  input: {\n    source_url: String(i.source_url || '').trim(), max_shorts: clamp(n(i.max_shorts) || sh.max_shorts, 1, 10),\n    target_min_sec: n(i.target_min_sec) || sh.target_min_sec, target_max_sec: n(i.target_max_sec) || sh.target_max_sec,\n    language: i.language || 'auto', notes: i.notes || '', voice_id: i.voice_id || '',\n    budget_usd: n(i.budget_usd) || cfg.budget.default_max_usd, trigger: i.trigger || 'unknown',\n  },\n  config: cfg, source: {}, shorts: [], costs: { ledger: [], total_usd: 0 }, events: [], errors: [],\n};\nif (job.input.target_max_sec < job.input.target_min_sec) job.input.target_max_sec = job.input.target_min_sec;\naddEvent(job, 'input', `Production created from ${job.input.trigger}`);\nreturn [{ json: { ...job, _action: 'new' }, binary: raw.binary }];\n"
+      },
+      "id": "ddc40fda-710e-548c-9ae9-90681ca6f287",
+      "name": "Create Production",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $json._action === 'new' ? 0 : 1 }}"
+      },
+      "id": "171b1d96-09de-53de-8281-9e19809c0c34",
+      "name": "New Or Existing",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "8acc408c-246a-5555-9878-068716cff1ab",
+      "name": "Load Production",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Re-opens one Short (or all) for a new script, keeping the story analysis and the source.\nconst res = $input.first().json;\nconst req = $('Create Production').first().json._req || {};\nif (!res.found) throw new Error(`Production ${req.production_id} not found`);\nconst job = clone(res.job);\nconst cfg = $('Load Config').first().json;\njob.config = cfg;\njob.execution_id = String($execution.id);\njob.halt = undefined;\nconst targets = job.shorts.filter(s => !req.short_id || s.short_id === req.short_id);\nif (!targets.length) throw new Error(`Short ${req.short_id} not found in ${job.production_id}`);\ntargets.forEach(s => {\n  s.status = 'rewrite';\n  s.rewrites = 0;\n  s.rewrite_feedback = req.notes ? `Reviewer notes: ${req.notes}` : 'Reviewer asked for a fresh version with a different angle.';\n  s.review = { decision: 'regenerate', notes: req.notes || '', at: nowIso() };\n  s.qc = { iterations: [], passed: null };\n  s.voice = { provider: null, segments: {} };\n  s.direction = { segments: {} };\n  s.caption_corrections = [];\n});\njob.status = 'regenerating';\naddEvent(job, 'review', `Regenerating ${targets.map(s => s.short_id).join(', ')}${req.notes ? `: ${req.notes}` : ''}`);\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "0a696ef3-91b2-532a-893f-b3b853a3bdd3",
+      "name": "Prepare Regeneration",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        0
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "08711e58-4ec3-5f67-b7b7-0755e5a34529",
+      "name": "Halted",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        0,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.ingest }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "6972787c-896e-5008-85e8-97999539ff71",
+      "name": "1 Source Ingest",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1680,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the ingest stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'ingest';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "b9edb818-8f12-5caa-ab52-b6a6c4bf4597",
+      "name": "Checkpoint: ingest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "5d23cd0f-dd53-5e0a-be61-a3136ea028da",
+      "name": "Save: ingest",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7069ec23-e9ce-5492-a4f8-28e2f57cd77d",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "6a4261c4-7442-5995-917a-75c32fc754bc",
+      "name": "Continue After ingest?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.transcribe }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "c5f3b7d2-8891-52d0-935b-0f7fb669dc1e",
+      "name": "2 Transcribe",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the transcribe stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'transcribe';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "d2c13168-6d84-59e6-ab09-1f309190db69",
+      "name": "Checkpoint: transcribe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a3b29685-aab5-52dc-a32d-31b437e62300",
+      "name": "Save: transcribe",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1bab6327-75a1-57f3-8df9-f2fbca8554a5",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "64cdb6fe-852f-5eb7-a06e-2c4a8403b160",
+      "name": "Continue After transcribe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3360,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.story }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "6829b5a4-3f51-5e33-9e6e-ae9403fca7dd",
+      "name": "3 Story Analysis",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the story stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'story';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "407a27dc-9847-550c-907a-d8b46f9c3d34",
+      "name": "Checkpoint: story",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "6c7e507b-306d-58c4-bd91-6d6ac8d42c79",
+      "name": "Save: story",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        4080,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d1d8551b-2492-5d2c-8931-ddce83257108",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "ea618a94-7e6d-59d2-9166-0e688c69c726",
+      "name": "Continue After story?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.script }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "d6b0e926-7557-5a7a-9896-af69b44cb8ac",
+      "name": "4 Write Scripts",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        4560,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the script stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'script';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "f2ccb241-39fe-51a9-a9d5-6869cd2fb2f8",
+      "name": "Checkpoint: script",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4800,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "e0c8e01f-1516-516e-8411-8e54276dee37",
+      "name": "Save: script",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        5040,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3c8eaf85-6886-5c63-b38b-e82a729f898c",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "156bbc0a-3816-5e7b-a1c4-120971b30d59",
+      "name": "Continue After script?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5280,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.voice }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "16e5e495-fb91-53b4-8cdc-c7ea38c33759",
+      "name": "5 Generate Voice",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        5520,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the voice stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'voice';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "3946e7d1-c027-5f18-8f0d-4ce5a64acb0d",
+      "name": "Checkpoint: voice",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "97af01ed-4a3c-5eda-9252-c1e2f0383a89",
+      "name": "Save: voice",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        6000,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "93efc027-f503-511f-9c03-39225e4d6e91",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "4b35472c-7f89-535f-baed-85ca6f2508df",
+      "name": "Continue After voice?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.director }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "81bfe053-fe3d-53df-8b7e-e56396f47187",
+      "name": "6 AI Director",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        6480,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the direct stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'direct';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "1160bcdb-68ee-543f-ae8f-10a3041f704c",
+      "name": "Checkpoint: direct",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6720,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "17838c38-f408-57e1-84c3-0b1d18af6b8d",
+      "name": "Save: direct",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        6960,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "853b6b83-4578-546f-bb32-438da6120310",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "455912fb-337a-52bc-9a5d-ad34184c4a31",
+      "name": "Continue After direct?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        7200,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.renderer }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "26da3c35-c0e5-5e05-a1a2-563546d04ec1",
+      "name": "7 Compile And Render",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        7440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the render stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'render';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "14de03e6-5940-56e0-9922-422b935bbdfa",
+      "name": "Checkpoint: render",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        7680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a1fd2382-99ec-561a-873e-1bbb893c4dbb",
+      "name": "Save: render",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        7920,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b087af4b-bf5d-549c-9832-6243825b0de4",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "cebed6b8-8f23-5dd8-b2fd-22ed8ba04d50",
+      "name": "Continue After render?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        8160,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.qc }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "c0189ecc-7ece-55e3-8a47-61b650896c11",
+      "name": "8 Quality Review",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        8400,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\n// Checkpoint after the qc stage: stops on errors or budget, and asks the store to save.\nconst job = clone($input.first().json);\nconst keep = new Set(['_qc_again']);\nObject.keys(job).filter(k => k.startsWith('_') && !keep.has(k)).forEach(k => { job[k] = undefined; });\nconst stage = 'qc';\njob.stage = stage;\nconst budget = (job.input && job.input.budget_usd) || job.config.budget.default_max_usd;\nif (!job.halt && job.costs && job.costs.total_usd > budget) {\n  haltJob(job, stage, 'budget_exceeded', `Spent $${job.costs.total_usd.toFixed(2)}, over the $${budget} budget.`);\n}\nif (!job.halt && stage === 'script') {\n  // Projected cost of voice, direction, render and review; drop the lowest-ranked Shorts until it fits.\n  const p = job.config.pricing;\n  const exec = (job.config.render || {}).executor || 'rendi';\n  const perMin = exec === 'shotstack' ? p.shotstack_per_minute : exec === 'rendi' ? p.rendi_per_output_minute : 0;\n  const rounds = 1 + ((job.config.qc || {}).max_iterations || 0);\n  const est = s => {\n    if (!s.script) return 0;\n    const chars = s.script.segments.filter(g => g.kind === 'narration').reduce((a, g) => a + g.text.length, 0);\n    const mins = (s.script.est_duration_sec || 45) / 60;\n    return (chars / 1000) * p.elevenlabs_tts_per_1k_chars + mins * perMin * rounds + (p.qc_estimate_per_review || 0.05) * rounds + (p.director_estimate_per_short || 0.1);\n  };\n  const live = job.shorts.filter(s => s.status === 'scripted').sort((a, b) => b.rank - a.rank);\n  let projected = job.costs.total_usd + live.reduce((a, s) => a + est(s), 0);\n  while (projected > budget && live.length) {\n    const s = live.shift();\n    s.status = 'skipped_budget';\n    projected -= est(s);\n    addEvent(job, stage, `${s.short_id} skipped to stay within the $${budget} budget`, 'warn');\n  }\n  job.costs.projected_usd = round(projected, 3);\n}\nconst dead = ['failed', 'skipped_budget', 'render_failed', 'rejected'];\nconst active = (job.shorts || []).filter(s => !dead.includes(s.status));\nif (!job.halt && ['script', 'voice', 'direct', 'render'].includes(stage) && job.shorts.length && !active.length) {\n  haltJob(job, stage, 'all_shorts_failed', `Every Short failed at the ${stage} stage: ${job.shorts.flatMap(s => s.errors || []).slice(-3).join(' | ')}`);\n}\nlet message = '';\nif (job.halt) {\n  job.status = 'halted';\n  message = `VidGen Shorts stopped (${job.production_id}, ${stage}): ${job.halt.message}`;\n}\njob._store = { op: 'save', message };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "5f018f14-b2ea-5512-9017-7e5381e1d9f2",
+      "name": "Checkpoint: qc",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        8640,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "08cc9558-de78-54cf-9b6e-1bf82bdcc84c",
+      "name": "Save: qc",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        8880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "274997ba-34ad-511f-a5d7-35035877ada7",
+              "leftValue": "={{ !$json.halt }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "606ba72f-afba-5b88-bad0-e12b0378030c",
+      "name": "Continue After qc?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        9120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a5d67962-8990-5250-8110-a0b9af62b905",
+              "leftValue": "={{ $json._qc_again }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "id": "ae7f3e9b-3926-56b0-93bf-567f6c479a9c",
+      "name": "Corrections Needed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        9360,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ---- VidGen Shorts shared helpers (inlined into Code nodes by build/build.py) ----\nfunction nowIso() { return new Date().toISOString(); }\nfunction clone(o) { return o === undefined ? undefined : JSON.parse(JSON.stringify(o)); }\nfunction round(n, d = 4) { const f = Math.pow(10, d); return Math.round((Number(n) || 0) * f) / f; }\nfunction clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }\n\nfunction addEvent(job, stage, msg, level = 'info') {\n  job.events = job.events || [];\n  job.events.push({ at: nowIso(), stage, level, msg: String(msg).slice(0, 1000) });\n  if (job.events.length > 200) job.events = job.events.slice(-200);\n}\n\n// Adds an entry to the cost ledger and recomputes the total. Returns the entry's USD amount.\nfunction addCost(job, entry) {\n  job.costs = job.costs || { ledger: [], total_usd: 0 };\n  const usd = round(entry.usd !== undefined ? entry.usd : (Number(entry.qty) || 0) * (Number(entry.unit_usd) || 0));\n  job.costs.ledger.push({ ...entry, usd, estimated: entry.estimated !== false, at: nowIso() });\n  job.costs.total_usd = round(job.costs.ledger.reduce((a, b) => a + (Number(b.usd) || 0), 0));\n  return usd;\n}\n\nfunction shortCost(job, shortId) {\n  return round(((job.costs && job.costs.ledger) || []).filter(e => e.short_id === shortId).reduce((a, b) => a + (b.usd || 0), 0));\n}\n\nfunction haltJob(job, stage, reason, message) {\n  job.halt = { stage, reason, message, at: nowIso() };\n  addEvent(job, stage, message, 'error');\n}\n\n// Returns a readable error from an HTTP Request node item that ran with \"On Error: Continue\".\nfunction errorOf(json) {\n  if (!json) return 'empty response';\n  if (json.error) {\n    const e = json.error;\n    if (typeof e === 'string') return e.slice(0, 600);\n    return String(e.message || e.description || JSON.stringify(e)).slice(0, 600);\n  }\n  return null;\n}\n\n// Item from another node that is linked to input item i (paired items), falling back to position.\nfunction pick(nodeName, i) {\n  try { const it = $(nodeName).itemMatching(i); if (it) return it; } catch (e) { /* fall through */ }\n  try { return $(nodeName).all()[i]; } catch (e) { return undefined; }\n}\n\nfunction tryNode(nodeName) {\n  try { return $(nodeName).all(); } catch (e) { return []; }\n}\n\nfunction fmtTs(sec) {\n  sec = Math.max(0, Number(sec) || 0);\n  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;\n  const ss = s.toFixed(1).padStart(4, '0');\n  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;\n}\n\nfunction getPath(obj, path) {\n  return String(path || '').split('.').filter(Boolean).reduce((o, k) => (o == null ? undefined : o[k]), obj);\n}\n\n// Parses JSON that may be wrapped in markdown fences or surrounded by prose.\nfunction parseJsonLoose(text) {\n  if (text == null) return null;\n  if (typeof text === 'object') return text;\n  let t = String(text).trim();\n  const fence = t.match(/```(?:json)?\\s*([\\s\\S]*?)```/i);\n  if (fence) t = fence[1].trim();\n  try { return JSON.parse(t); } catch (e) { /* continue */ }\n  const first = Math.min(...['{', '['].map(c => { const i = t.indexOf(c); return i < 0 ? Infinity : i; }));\n  const last = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));\n  if (first !== Infinity && last > first) {\n    try { return JSON.parse(t.slice(first, last + 1)); } catch (e) { /* give up */ }\n  }\n  return null;\n}\n\n// Generic step for \"poll every item together\" loops. `interpret(response, state)` returns\n// { state: 'done' | 'failed' | 'pending', result?, error? }. Every item keeps cycling through the\n// Wait node until all are settled, so downstream nodes always receive the full batch at once.\nfunction pollStep(waitNodeName, maxAttempts, interpret) {\n  const out = [];\n  const inputs = $input.all();\n  inputs.forEach((item, i) => {\n    const prevItem = pick(waitNodeName, i);\n    const prev = prevItem ? prevItem.json : {};\n    const st = { ...prev };\n    if (st.state === 'done' || st.state === 'failed') { out.push({ json: st, pairedItem: { item: i } }); return; }\n    st.attempt = (Number(st.attempt) || 0) + 1;\n    let r;\n    try { r = interpret(item.json, st) || { state: 'pending' }; } catch (e) { r = { state: 'failed', error: 'interpret error: ' + e.message }; }\n    st.state = r.state;\n    if (r.result !== undefined) st.result = r.result;\n    if (r.error) st.error = r.error;\n    if (st.state === 'pending' && st.attempt >= maxAttempts) { st.state = 'failed'; st.error = `timed out after ${st.attempt} polls`; }\n    out.push({ json: st, pairedItem: { item: i } });\n  });\n  const allDone = out.every(o => o.json.state === 'done' || o.json.state === 'failed');\n  out.forEach(o => { o.json._all_done = allDone; });\n  return out;\n}\n\nconst FILLER_WORDS = new Set(['um', 'uh', 'erm', 'er', 'ah', 'uhm', 'umm', 'hmm', 'mm', 'mhm', 'uh-huh']);\nfunction normWord(w) { return String(w || '').toLowerCase().replace(/[^a-z0-9'\\-]/g, ''); }\nfunction isFiller(w) { return FILLER_WORDS.has(normWord(w)); }\n// ---- end helpers ----\n\nconst job = clone($input.first().json);\njob._qc_again = undefined;\nconst base = (job.config.public_base_url || '').replace(/\\/$/, '');\njob.review_url = `${base}/webhook/vidgen-review?p=${encodeURIComponent(job.production_id)}&t=${job.review_token}`;\nconst ready = job.shorts.filter(s => s.status === 'ready');\njob.status = ready.length ? 'review_ready' : 'failed';\njob.stage = 'review';\naddEvent(job, 'review', `${ready.length} Short(s) ready for review`);\nconst lines = ready.map(s => `- ${s.title} (${round(s.duration_sec || 0, 0)}s, QC ${s.qc.last_score ?? 'n/a'}/100)`).join('\\n');\njob._store = { op: 'save', message: ready.length\n  ? `VidGen Shorts: ${ready.length} Short(s) ready for review from \"${job.source.title || job.input.source_url}\". Estimated cost so far $${job.costs.total_usd.toFixed(2)}.\\n${lines}\\nReview: ${job.review_url}`\n  : `VidGen Shorts: no Shorts could be produced for ${job.production_id}. See the production record for errors.` };\nreturn [{ json: JSON.parse(JSON.stringify(job)) }];\n"
+      },
+      "id": "840cfd8b-96be-5852-bc3b-f70a11bb28fe",
+      "name": "Review Ready",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9600,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "={{ $('Load Config').first().json.workflows.store }}"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "2e4218bc-c511-514b-8d02-402cbf3fdf30",
+      "name": "Save: review",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        9840,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## VidGen Shorts - AI video storyteller\nLong video in, narrated storyline Shorts out, using only original footage.\n\n1 Ingest -> 2 Transcribe -> 3 Story analysis (Gemini watches) -> 4 Scripts -> 5 Voice (ElevenLabs) -> 6 AI director (tool calling) -> 7 EDL -> FFmpeg render -> 8 Multimodal QC with targeted fixes (loops to 5 for flagged parts) -> review link.\n\nEvery stage saves to Data Tables and checks the budget. Regenerate requests (from the review page) re-enter at step 4 for one Short.\n\nSetup: docs/SETUP.md. Set **Load Config** to the Config workflow and this workflow's Error workflow to the Error Handler.",
+        "width": 520,
+        "height": 380
+      },
+      "id": "a459b701-60bb-503d-8621-7bb97b86ff3a",
+      "name": "About",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Form": {
+      "main": [
+        [
+          {
+            "node": "Map Form Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Map Webhook Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Webhook Input": {
+      "main": [
+        [
+          {
+            "node": "Respond Accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Manual Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Called By Workflow": {
+      "main": [
+        [
+          {
+            "node": "Map Workflow Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Form Input": {
+      "main": [
+        [
+          {
+            "node": "Raw Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond Accepted": {
+      "main": [
+        [
+          {
+            "node": "Raw Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Input": {
+      "main": [
+        [
+          {
+            "node": "Raw Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map Workflow Input": {
+      "main": [
+        [
+          {
+            "node": "Raw Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Raw Input": {
+      "main": [
+        [
+          {
+            "node": "Load Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Config": {
+      "main": [
+        [
+          {
+            "node": "Create Production",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Production": {
+      "main": [
+        [
+          {
+            "node": "New Or Existing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "1 Source Ingest": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: ingest": {
+      "main": [
+        [
+          {
+            "node": "Save: ingest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: ingest": {
+      "main": [
+        [
+          {
+            "node": "Continue After ingest?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After ingest?": {
+      "main": [
+        [
+          {
+            "node": "2 Transcribe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "2 Transcribe": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: transcribe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: transcribe": {
+      "main": [
+        [
+          {
+            "node": "Save: transcribe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: transcribe": {
+      "main": [
+        [
+          {
+            "node": "Continue After transcribe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After transcribe?": {
+      "main": [
+        [
+          {
+            "node": "3 Story Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "3 Story Analysis": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: story": {
+      "main": [
+        [
+          {
+            "node": "Save: story",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: story": {
+      "main": [
+        [
+          {
+            "node": "Continue After story?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After story?": {
+      "main": [
+        [
+          {
+            "node": "4 Write Scripts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "4 Write Scripts": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: script": {
+      "main": [
+        [
+          {
+            "node": "Save: script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: script": {
+      "main": [
+        [
+          {
+            "node": "Continue After script?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After script?": {
+      "main": [
+        [
+          {
+            "node": "5 Generate Voice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "5 Generate Voice": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: voice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: voice": {
+      "main": [
+        [
+          {
+            "node": "Save: voice",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: voice": {
+      "main": [
+        [
+          {
+            "node": "Continue After voice?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After voice?": {
+      "main": [
+        [
+          {
+            "node": "6 AI Director",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "6 AI Director": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: direct",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: direct": {
+      "main": [
+        [
+          {
+            "node": "Save: direct",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: direct": {
+      "main": [
+        [
+          {
+            "node": "Continue After direct?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After direct?": {
+      "main": [
+        [
+          {
+            "node": "7 Compile And Render",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "7 Compile And Render": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: render": {
+      "main": [
+        [
+          {
+            "node": "Save: render",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: render": {
+      "main": [
+        [
+          {
+            "node": "Continue After render?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After render?": {
+      "main": [
+        [
+          {
+            "node": "8 Quality Review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "8 Quality Review": {
+      "main": [
+        [
+          {
+            "node": "Checkpoint: qc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Checkpoint: qc": {
+      "main": [
+        [
+          {
+            "node": "Save: qc",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save: qc": {
+      "main": [
+        [
+          {
+            "node": "Continue After qc?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Continue After qc?": {
+      "main": [
+        [
+          {
+            "node": "Corrections Needed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Halted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "New Or Existing": {
+      "main": [
+        [
+          {
+            "node": "1 Source Ingest",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Load Production",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Production": {
+      "main": [
+        [
+          {
+            "node": "Prepare Regeneration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Regeneration": {
+      "main": [
+        [
+          {
+            "node": "4 Write Scripts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Corrections Needed?": {
+      "main": [
+        [
+          {
+            "node": "5 Generate Voice",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Review Ready",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Review Ready": {
+      "main": [
+        [
+          {
+            "node": "Save: review",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}
